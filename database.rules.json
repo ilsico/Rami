@@ -1,0 +1,40 @@
+{
+  "rules": {
+    ".read": false,
+    ".write": false,
+    "groups": {
+      "$code": {
+        ".read": "auth != null && data.child('members').child(auth.uid).exists()",
+        ".write": "auth != null && (data.child('members').child(auth.uid).exists() || (!data.exists() && $code.matches(/^[A-Z0-9]{6}$/) && newData.child('createdAt').exists() && newData.child('members').child(auth.uid).exists()))",
+        "members": {
+          "$uid": {
+            ".write": "auth != null && auth.uid === $uid && root.child('groups').child($code).child('createdAt').exists()",
+            ".validate": "newData.isBoolean()"
+          }
+        },
+        "players": {
+          "$pid": {
+            ".validate": "newData.hasChild('name')",
+            "name": { ".validate": "newData.isString() && newData.val().length > 0 && newData.val().length <= 30" },
+            "start": { ".validate": "newData.isNumber()" },
+            "order": { ".validate": "newData.isNumber()" },
+            "color": { ".validate": "newData.isString() && newData.val().length <= 9" },
+            "hidden": { ".validate": "newData.isBoolean()" },
+            "$other": { ".validate": false }
+          }
+        },
+        "rounds": {
+          "$rid": {
+            ".validate": "newData.hasChildren(['ts', 'scores'])",
+            "ts": { ".validate": "newData.isNumber()" },
+            "by": { ".validate": "newData.isString()" },
+            "scores": {
+              "$pid": { ".validate": "newData.isNumber() && newData.val() > -1000 && newData.val() < 10000" }
+            },
+            "$other": { ".validate": false }
+          }
+        }
+      }
+    }
+  }
+}
