@@ -31,7 +31,8 @@
             "scores": {
               "$pid": { ".validate": "newData.isNumber() && newData.val() > -1000 && newData.val() < 10000" }
             },
-            "$other": { ".validate": false }
+            "sec": { ".validate": "newData.isString()" },
+            "np": { "$pid": { ".validate": "newData.isBoolean()" } }
           }
         }
       }

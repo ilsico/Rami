@@ -109,8 +109,11 @@ function compute(g) {
     .map(([id, r]) => ({ id, ...r, ts: typeof r.ts === "number" ? r.ts : Date.now(), scores: r.scores || {} }))
     .sort((a, b) => a.ts - b.ts);
 
-  const totals = {}, roundWins = {}, nightWins = {};
-  players.forEach((p) => { totals[p.id] = p.start || 0; roundWins[p.id] = 0; nightWins[p.id] = 0; });
+  const totals = {}, roundWins = {}, nightWins = {}, streak = {}, best = {}, secs = {};
+  players.forEach((p) => {
+    totals[p.id] = p.start || 0; roundWins[p.id] = 0; nightWins[p.id] = 0;
+    streak[p.id] = 0; best[p.id] = 0; secs[p.id] = 0;
+  });
 
   rounds.forEach((r, i) => {
     r.n = i + 1;
@@ -119,6 +122,18 @@ function compute(g) {
     r.winners = vals.filter(([, v]) => v === min).map(([pid]) => pid);
     vals.forEach(([pid, v]) => { totals[pid] += v; });
     r.winners.forEach((pid) => roundWins[pid]++);
+    if (r.sec && byId[r.sec]) secs[r.sec]++;
+    // Séries de manches gagnées d'affilée
+    r.broken = [];
+    vals.forEach(([pid]) => {
+      if (r.winners.includes(pid)) streak[pid]++;
+      else {
+        if (streak[pid] >= 3) r.broken.push({ pid, n: streak[pid] });
+        streak[pid] = 0;
+      }
+      best[pid] = Math.max(best[pid], streak[pid]);
+    });
+    r.streak = { ...streak };
   });
 
   // Soirées
@@ -151,7 +166,99 @@ function compute(g) {
 
   const active = players.filter((p) => !p.hidden);
   const ranking = [...active].sort((a, b) => totals[a.id] - totals[b.id]);
-  return { players, byId, active, rounds, totals, roundWins, nightWins, nights, ranking };
+  return { players, byId, active, rounds, totals, roundWins, nightWins, nights, ranking, streak, best, secs };
+}
+
+// ---------------------------------------------------------------------------
+// Messages narguants
+// ---------------------------------------------------------------------------
+const TAUNTS = {
+  s3: [
+    "{w} enchaîne 3 manches. {l}, tu joues ou tu décores la table ?",
+    "3 d'affilée pour {w}. {l} commence à ressembler à un sponsor.",
+    "Triplé de {w}. {l}, les cartes se tiennent dans l'autre sens.",
+    "{w} : 3 manches. {l} : toujours à l'échauffement.",
+    "3 de suite. {l}, c'est pas grave, l'important c'est de participer. Paraît-il.",
+  ],
+  s4: [
+    "4 manches de suite. {l}, on peut passer aux petits chevaux si tu préfères.",
+    "{w} en est à 4. {l} mélange bien, c'est déjà ça.",
+    "4 d'affilée. À ce stade, {l} ne joue plus, {l} fait des dons.",
+    "4 sur 4. {l} devrait relire les règles. Ou les lire, tout court.",
+  ],
+  s5: [
+    "{n} manches d'affilée. {w} ne joue plus contre {l}, {w} s'entraîne.",
+    "{n} de suite pour {w}. {l}, on appelle quelqu'un ?",
+    "Série de {n}. {l} devrait sérieusement envisager le solitaire.",
+    "{w} : {n} victoires d'affilée. {l} : {n} bonnes raisons de changer de jeu.",
+    "{n} d'affilée. Il faudrait peut-être prévenir {l} que la partie a commencé.",
+  ],
+  sec200: [
+    "{w} pose tout d'un coup. {l} n'avait rien posé : 200 points dans la vue.",
+    "Rami sec de {w}. {l} prend 200 points et une leçon gratuite.",
+    "{w} sort sec. {l} encaisse 200 points sans avoir rien posé. Ça fait mal.",
+    "200 points pour {l}. Fallait poser, fallait poser…",
+  ],
+  sec2: [
+    "Rami sec de {w} ! Les points de {l} sont doublés. Ça pique.",
+    "{w} sort sec. {l} paie le double, tarif spécial.",
+    "Sec et sans pitié : {w} double l'addition de {l}.",
+    "{w} n'a même pas pris le temps de poser. {l} prend le double.",
+  ],
+  broken: [
+    "{b} casse la série de {n} de {w}. Il était temps.",
+    "Fin de la série de {w} ({n} d'affilée). {b} se réveille enfin.",
+    "{b} arrête le massacre : la série de {n} de {w}, c'est fini.",
+  ],
+};
+const hashStr = (str) => [...str].reduce((h, ch) => (h * 31 + ch.charCodeAt(0)) >>> 0, 7);
+const pick = (list, seed) => list[hashStr(seed) % list.length];
+const fill = (t, o) => t.replace(/\{(\w)\}/g, (_, k) => o[k] ?? "");
+
+function eventFor(c, r) {
+  const names = (ids) => ids.map((id) => c.byId[id]?.name || "?").join(" et ");
+  const players = Object.keys(r.scores).filter((pid) => c.byId[pid]);
+  if (r.sec && c.byId[r.sec]) {
+    const others = players.filter((pid) => pid !== r.sec);
+    const np = others.filter((pid) => r.np && r.np[pid]);
+    const list = np.length ? TAUNTS.sec200 : TAUNTS.sec2;
+    let text = fill(pick(list, r.id), { w: names([r.sec]), l: names(np.length ? np : others) });
+    const n = r.streak[r.sec];
+    if (n >= 3) text += ` Et ça fait ${n} d'affilée.`;
+    return { title: "Rami sec", text };
+  }
+  if (r.winners.length === 1) {
+    const w = r.winners[0];
+    const n = r.streak[w];
+    if (n >= 3) {
+      const list = n === 3 ? TAUNTS.s3 : n === 4 ? TAUNTS.s4 : TAUNTS.s5;
+      const losers = players.filter((pid) => pid !== w);
+      return { title: `${n} d'affilée`, text: fill(pick(list, r.id), { w: names([w]), l: names(losers), n }) };
+    }
+  }
+  if (r.broken.length) {
+    const b = r.broken.sort((x, y) => y.n - x.n)[0];
+    return {
+      title: "Fin de série",
+      text: fill(pick(TAUNTS.broken, r.id), { w: names([b.pid]), b: names(r.winners), n: b.n }),
+    };
+  }
+  return null;
+}
+
+// Affiche le message de la dernière manche si elle est nouvelle pour ce téléphone
+function checkEvents(c) {
+  if (!c.rounds.length || !S.code) return;
+  const last = c.rounds[c.rounds.length - 1];
+  const key = `rami.seen.${S.code}`;
+  let seen = null;
+  try { seen = JSON.parse(localStorage.getItem(key) || "null"); } catch {}
+  const save = (v) => { try { localStorage.setItem(key, JSON.stringify(v)); } catch {} };
+  if (!seen) return save({ id: last.id, ts: last.ts });
+  if (seen.id === last.id || last.ts <= seen.ts) return;
+  save({ id: last.id, ts: last.ts });
+  const ev = eventFor(c, last);
+  if (ev) S.taunt = ev;
 }
 
 // ---------------------------------------------------------------------------
@@ -213,6 +320,7 @@ async function openGroup(code, { returning = false, created = false } = {}) {
       if (!snap.exists()) return leave("Ce compteur n'existe plus.");
       S.group = snap.val();
       S.loading = false;
+      checkEvents(compute(S.group));
       render();
     },
     (err) => { console.error(err); leave("Accès refusé à ce compteur. Entre à nouveau le code."); },
@@ -273,21 +381,31 @@ function openSheet(roundId = null) {
     if (!r) return;
     const order = c.players.filter((p) => p.id in r.scores).map((p) => p.id);
     order.forEach((pid) => (entries[pid] = { cards: [], text: String(r.scores[pid]) }));
-    S.sheet = { roundId, n: r.n, ts: r.ts, order, entries, sel: order[0], mode: "digits" };
+    S.sheet = { roundId, n: r.n, ts: r.ts, order, entries, sel: order[0], mode: "digits", sec: null, np: {}, wasSec: !!r.sec };
   } else {
     if (c.active.length < 2) return toast("Ajoute au moins 2 joueurs dans Réglages");
     const order = c.active.map((p) => p.id);
     order.forEach((pid) => (entries[pid] = { cards: [], text: "" }));
-    S.sheet = { roundId: null, n: c.rounds.length + 1, order, entries, sel: order[0], mode: "cards" };
+    S.sheet = { roundId: null, n: c.rounds.length + 1, order, entries, sel: order[0], mode: "cards", sec: null, np: {} };
   }
   render();
+}
+
+// Score final d'un joueur dans la saisie (avec les règles du rami sec)
+function finalValue(sh, pid) {
+  if (sh.sec && pid !== sh.sec) {
+    if (sh.np[pid]) return 200;
+    const v = entryValue(sh.entries[pid]);
+    return v === null ? null : v * 2;
+  }
+  return entryValue(sh.entries[pid]);
 }
 
 function selectNextEmpty() {
   const sh = S.sheet;
   const i = sh.order.indexOf(sh.sel);
   const rest = [...sh.order.slice(i + 1), ...sh.order.slice(0, i)];
-  const next = rest.find((pid) => entryValue(sh.entries[pid]) === null);
+  const next = rest.find((pid) => finalValue(sh, pid) === null);
   if (next) sh.sel = next;
 }
 
@@ -295,7 +413,7 @@ function saveRound() {
   const sh = S.sheet;
   const scores = {};
   for (const pid of sh.order) {
-    const v = entryValue(sh.entries[pid]);
+    const v = finalValue(sh, pid);
     if (v === null || Number.isNaN(v)) {
       sh.sel = pid;
       render();
@@ -304,7 +422,15 @@ function saveRound() {
     scores[pid] = v;
   }
   if (sh.roundId) update(groupRef(`rounds/${sh.roundId}`), { scores }).catch(writeErr);
-  else push(groupRef("rounds"), { ts: serverTimestamp(), scores, by: S.uid }).catch(writeErr);
+  else {
+    const round = { ts: serverTimestamp(), scores, by: S.uid };
+    if (sh.sec) {
+      round.sec = sh.sec;
+      const np = Object.fromEntries(sh.order.filter((pid) => pid !== sh.sec && sh.np[pid]).map((pid) => [pid, true]));
+      if (Object.keys(np).length) round.np = np;
+    }
+    push(groupRef("rounds"), round).catch(writeErr);
+  }
   const edited = !!sh.roundId;
   S.sheet = null;
   render();
@@ -357,11 +483,30 @@ const A = {
   },
   finish() {
     const e = S.sheet.entries[S.sheet.sel];
+    if (S.sheet.sec === S.sheet.sel) S.sheet.sec = null;
     e.text = "0"; e.cards = [];
     selectNextEmpty();
     render();
   },
   next() { selectNextEmpty(); render(); },
+  sec() {
+    const sh = S.sheet;
+    if (sh.sec === sh.sel) { sh.sec = null; render(); return; }
+    sh.sec = sh.sel;
+    sh.np = {};
+    const e = sh.entries[sh.sel];
+    e.text = "0"; e.cards = [];
+    selectNextEmpty();
+    render();
+  },
+  np(b) {
+    const sh = S.sheet;
+    const pid = b.dataset.pid;
+    sh.np[pid] = !sh.np[pid];
+    sh.sel = pid;
+    render();
+  },
+  "close-taunt"() { S.taunt = null; render(); },
   save() { saveRound(); },
   "delete-round"() {
     const sh = S.sheet;
@@ -492,6 +637,7 @@ const I = {
   plus: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>`,
   chev: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>`,
   back: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6h11v12H9l-6-6 6-6zM12.5 9.5l5 5M17.5 9.5l-5 5"/></svg>`,
+  flame: `<svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 2c1 3.5-1.5 5-1.5 8 0 1.4 1 2.5 2.3 2.5 1.5 0 2.4-1.2 2.2-3 2.3 1.6 4 4.3 4 7.1C19 20.4 15.9 23 12 23s-7-2.6-7-6.4C5 11.2 10.6 8.4 12 2z"/></svg>`,
   logo: `<svg viewBox="0 0 100 100"><rect x="18" y="14" width="46" height="64" rx="8" fill="#1E5A45" transform="rotate(-12 41 46)"/><rect x="36" y="20" width="46" height="64" rx="8" fill="#FFFDF8" stroke="#E4DDCF" stroke-width="2" transform="rotate(10 59 52)"/><path d="M59 64c-9-6-14-10.5-14-16a6.5 6.5 0 0114-2 6.5 6.5 0 0114 2c0 5.5-5 10-14 16z" fill="#C8412F" transform="rotate(10 59 52)"/></svg>`,
 };
 
@@ -523,7 +669,14 @@ function view() {
   const body = S.view === "history" ? historyView(c) : S.view === "settings" ? settingsView(c) : boardView(c);
   const fab = S.view !== "settings"
     ? `<button class="fab" data-action="new-round">${I.plus}Nouvelle manche</button>` : "";
-  return `${header()}<main class="main">${body}</main>${fab}${tabbar()}${S.sheet ? sheetView(c) : ""}`;
+  const taunt = S.taunt && !S.sheet ? `<div class="taunt" data-action="close-taunt">
+      <div class="taunt-card">
+        <div class="taunt-title">${esc(S.taunt.title)}</div>
+        <div class="taunt-text">${esc(S.taunt.text)}</div>
+        <button class="btn primary full" data-action="close-taunt">Bien reçu</button>
+      </div>
+    </div>` : "";
+  return `${header()}<main class="main">${body}</main>${fab}${tabbar()}${S.sheet ? sheetView(c) : ""}${taunt}`;
 }
 
 function loadingView() {
@@ -568,6 +721,7 @@ function boardView(c) {
       <div class="pinfo">
         <div class="pname">${esc(p.name)}</div>
         <div class="pmeta">${pl(c.roundWins[p.id], "manche gagnée", "manches gagnées")} · ${pl(c.nightWins[p.id], "soirée", "soirées")}</div>
+        ${c.streak[p.id] >= 2 ? `<div class="streak ${c.streak[p.id] >= 3 ? "hot" : ""}">${I.flame}${c.streak[p.id]} d'affilée</div>` : ""}
       </div>
       <div class="ptotal"><div class="num">${fmt(t)}</div><div class="gap">${gap}</div></div>
     </div>`;
@@ -592,6 +746,18 @@ function boardView(c) {
         <div class="box">${chips(c, night.sums, night.winners)}</div>
       </div>
       <div class="sec">
+        <div class="sec-h">Séries</div>
+        <div class="box series">
+          <div class="series-head"><span></span><span>En cours</span><span>Record</span><span>Rami sec</span></div>
+          ${c.ranking.map((p) => `<div class="series-row" style="--pc:${p.color}">
+            <span class="pn"><i class="dot-s"></i>${esc(p.name)}</span>
+            <span class="${c.streak[p.id] >= 3 ? "hot" : ""}">${c.streak[p.id] >= 2 ? I.flame : ""}${c.streak[p.id]}</span>
+            <span>${c.best[p.id]}</span>
+            <span>${c.secs[p.id]}</span>
+          </div>`).join("")}
+        </div>
+      </div>
+      <div class="sec">
         <div class="sec-h">Depuis le début</div>
         <div class="stats">
           <div class="stat"><b>${fmt(c.rounds.length)}</b><span>manches</span></div>
@@ -612,7 +778,7 @@ function historyView(c) {
     const rounds = open
       ? `<ul class="rounds">${[...n.rounds].reverse().map((r) => `<li>
           <button class="round" data-action="edit-round" data-id="${r.id}">
-            <span class="rn">#${r.n}</span><span class="rt">${timeOf(r.ts)}</span>${chips(c, r.scores, r.winners)}
+            <span class="rn">#${r.n}</span><span class="rt">${timeOf(r.ts)}</span>${r.sec ? `<span class="badge-sec">SEC</span>` : ""}${chips(c, r.scores, r.winners)}
           </button></li>`).join("")}</ul>`
       : "";
     return `<section class="night ${open ? "open" : ""}">
@@ -700,13 +866,19 @@ function sheetView(c) {
   const rows = sh.order.map((pid) => {
     const p = c.byId[pid];
     const e = sh.entries[pid];
-    const v = entryValue(e);
-    const detail = e.cards.length
-      ? e.cards.map((k) => CARD[k].label).join(" · ")
-      : (sh.sel === pid ? "Touche les cartes restantes" : "");
-    return `<button class="erow ${sh.sel === pid ? "sel" : ""}" data-action="sel" data-pid="${pid}" style="--pc:${p.color}">
+    const raw = entryValue(e);
+    const v = finalValue(sh, pid);
+    const isSec = sh.sec === pid;
+    const victim = sh.sec && !isSec;
+    let detail = e.cards.length ? e.cards.map((k) => CARD[k].label).join(" · ") : "";
+    if (isSec) detail = "Rami sec !";
+    else if (victim && sh.np[pid]) detail = "N'a pas posé : 200";
+    else if (victim && raw !== null) detail = `${detail ? detail + " → " : ""}${fmt(raw)} ×2`;
+    else if (!detail && sh.sel === pid && v === null) detail = victim ? "Ses points seront doublés" : "Touche les cartes restantes";
+    return `<button class="erow ${sh.sel === pid ? "sel" : ""} ${isSec ? "is-sec" : ""}" data-action="sel" data-pid="${pid}" style="--pc:${p.color}">
       <span class="dot"></span>
       <span class="ename-wrap"><span class="ename">${esc(p.name)}</span><span class="ecards">${esc(detail)}</span></span>
+      ${victim ? `<span class="np ${sh.np[pid] ? "on" : ""}" data-action="np" data-pid="${pid}" role="button">Pas posé</span>` : ""}
       <span class="eval ${v === null ? "empty" : ""}">${v === null ? "<i></i>" : fmt(v)}</span>
     </button>`;
   }).join("");
@@ -723,13 +895,13 @@ function sheetView(c) {
         <button class="key alt" data-action="back" aria-label="Effacer">${I.back}</button>
       </div>`;
 
-  const allFilled = sh.order.every((pid) => entryValue(sh.entries[pid]) !== null);
+  const allFilled = sh.order.every((pid) => finalValue(sh, pid) !== null);
   const when = sh.roundId ? ` · ${new Date(sh.ts).toLocaleDateString("fr-FR", { day: "numeric", month: "short" })} ${timeOf(sh.ts)}` : "";
 
   return `<div class="sheet" role="dialog" aria-label="Saisie de la manche">
     <div class="sheet-top">
       <button class="icon-btn" data-action="close-sheet" aria-label="Fermer">${I.close}</button>
-      <div class="sheet-title">${sh.roundId ? "Modifier la manche" : "Manche"} ${sh.n}<small>${when}</small></div>
+      <div class="sheet-title">${sh.roundId ? "Modifier la manche" : "Manche"} ${sh.n}<small>${when}${sh.wasSec ? " · rami sec, points déjà comptés" : ""}</small></div>
       ${sh.roundId ? `<button class="icon-btn danger" data-action="delete-round">Suppr.</button>` : ""}
     </div>
     <div class="entries">${rows}</div>
@@ -741,7 +913,8 @@ function sheetView(c) {
       ${keys}
       <div class="pad-row">
         <button class="btn ghost" data-action="finish">A fini · 0</button>
-        <button class="btn ghost" data-action="clear">Effacer</button>
+        ${sh.roundId ? `<button class="btn ghost" data-action="clear">Effacer</button>`
+          : `<button class="btn ghost ${sh.sec && sh.sec === sh.sel ? "sec-on" : ""}" data-action="sec">Rami sec</button>`}
         ${allFilled
           ? `<button class="btn primary" data-action="save">Enregistrer</button>`
           : `<button class="btn primary" data-action="next">Suivant</button>`}
