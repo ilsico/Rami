@@ -223,3 +223,8 @@ svg { display: block; }
   background: var(--ink); color: #fff; padding: 10px 16px; border-radius: 999px; font-weight: 700; font-size: 14px; white-space: nowrap;
 }
 .toast.show { opacity: 1; transform: translate(-50%, 0); }
+
+.input.pts { width: 96px; flex: none; text-align: right; font-weight: 800; }
+.namehead { display: flex; justify-content: space-between; font-size: 12px; font-weight: 800; color: var(--muted); text-transform: uppercase; letter-spacing: .06em; margin: 12px 2px 0; }
+.dot-s { width: 12px; height: 12px; border-radius: 50%; background: var(--pc); flex: none; margin: 0 6px; }
+.pn { flex: 1; font-weight: 700; padding: 8px 0; }
