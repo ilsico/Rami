@@ -82,6 +82,27 @@ const timeOf = (ts) => new Date(ts).toLocaleTimeString("fr-FR", { hour: "2-digit
 const nightDate = (ts) => new Date(ts - NIGHT_SHIFT_H * 3600e3);
 const nightKey = (ts) => { const d = nightDate(ts); return `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`; };
 
+// Vibration : navigator.vibrate (Android) ou astuce de l'interrupteur natif (iPhone, iOS 18+)
+const hapticEl = (() => {
+  const label = document.createElement("label");
+  label.setAttribute("aria-hidden", "true");
+  label.style.cssText = "position:fixed;left:-200px;top:0;width:1px;height:1px;opacity:0;pointer-events:none;";
+  const input = document.createElement("input");
+  input.type = "checkbox";
+  input.setAttribute("switch", "");
+  input.tabIndex = -1;
+  label.appendChild(input);
+  document.body.appendChild(label);
+  return label;
+})();
+function haptic() {
+  try {
+    if (navigator.vibrate && navigator.vibrate(12)) return;
+    hapticEl.click();
+  } catch {}
+}
+const HAPTIC_ACTIONS = new Set(["card", "digit", "sign", "back", "clear", "finish", "sec", "np", "save", "next", "new-round", "mode", "sel"]);
+
 let toastTimer;
 function toast(msg) {
   $toast.textContent = msg;
@@ -381,12 +402,12 @@ function openSheet(roundId = null) {
     if (!r) return;
     const order = c.players.filter((p) => p.id in r.scores).map((p) => p.id);
     order.forEach((pid) => (entries[pid] = { cards: [], text: String(r.scores[pid]) }));
-    S.sheet = { roundId, n: r.n, ts: r.ts, order, entries, sel: order[0], mode: "digits", sec: null, np: {}, wasSec: !!r.sec };
+    S.sheet = { roundId, n: r.n, ts: r.ts, order, entries, sel: order[0], mode: "digits", sec: null, np: {}, wasSec: !!r.sec, fresh: true };
   } else {
     if (c.active.length < 2) return toast("Ajoute au moins 2 joueurs dans Réglages");
     const order = c.active.map((p) => p.id);
     order.forEach((pid) => (entries[pid] = { cards: [], text: "" }));
-    S.sheet = { roundId: null, n: c.rounds.length + 1, order, entries, sel: order[0], mode: "cards", sec: null, np: {} };
+    S.sheet = { roundId: null, n: c.rounds.length + 1, order, entries, sel: order[0], mode: "cards", sec: null, np: {}, fresh: true };
   }
   render();
 }
@@ -576,7 +597,18 @@ const A = {
 $app.addEventListener("click", (e) => {
   const b = e.target.closest("[data-action]");
   if (!b || b.disabled) return;
-  A[b.dataset.action]?.(b, e);
+  const action = b.dataset.action;
+  if (HAPTIC_ACTIONS.has(action)) haptic();
+  // Sélecteur pour retrouver le même bouton après le rendu et l'animer
+  let sel = `[data-action="${action}"]`;
+  for (const k of ["k", "d", "pid", "mode"]) if (b.dataset[k] !== undefined) sel += `[data-${k}="${b.dataset[k]}"]`;
+  A[action]?.(b, e);
+  const nb = $app.querySelector(sel);
+  if (nb && nb.matches(".key, .pad-row .btn, .np, .seg button")) {
+    nb.classList.remove("tap");
+    void nb.offsetWidth;
+    nb.classList.add("tap");
+  }
 });
 
 $app.addEventListener("input", (e) => {
@@ -651,6 +683,8 @@ function render() {
   try { sel = fid ? [a.selectionStart, a.selectionEnd] : null; } catch {}
 
   $app.innerHTML = view();
+  if (S.sheet) S.sheet.fresh = false;
+  if (S.taunt && !S.sheet) S.taunt.fresh = false;
   document.documentElement.classList.toggle("lock", !!S.sheet);
 
   if (fid) {
@@ -669,7 +703,7 @@ function view() {
   const body = S.view === "history" ? historyView(c) : S.view === "settings" ? settingsView(c) : boardView(c);
   const fab = S.view !== "settings"
     ? `<button class="fab" data-action="new-round">${I.plus}Nouvelle manche</button>` : "";
-  const taunt = S.taunt && !S.sheet ? `<div class="taunt" data-action="close-taunt">
+  const taunt = S.taunt && !S.sheet ? `<div class="taunt ${S.taunt.fresh !== false ? "enter" : ""}" data-action="close-taunt">
       <div class="taunt-card">
         <div class="taunt-title">${esc(S.taunt.title)}</div>
         <div class="taunt-text">${esc(S.taunt.text)}</div>
@@ -898,7 +932,7 @@ function sheetView(c) {
   const allFilled = sh.order.every((pid) => finalValue(sh, pid) !== null);
   const when = sh.roundId ? ` · ${new Date(sh.ts).toLocaleDateString("fr-FR", { day: "numeric", month: "short" })} ${timeOf(sh.ts)}` : "";
 
-  return `<div class="sheet" role="dialog" aria-label="Saisie de la manche">
+  return `<div class="sheet ${sh.fresh ? "enter" : ""}" role="dialog" aria-label="Saisie de la manche">
     <div class="sheet-top">
       <button class="icon-btn" data-action="close-sheet" aria-label="Fermer">${I.close}</button>
       <div class="sheet-title">${sh.roundId ? "Modifier la manche" : "Manche"} ${sh.n}<small>${when}${sh.wasSec ? " · rami sec, points déjà comptés" : ""}</small></div>
