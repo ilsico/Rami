@@ -82,24 +82,35 @@ const timeOf = (ts) => new Date(ts).toLocaleTimeString("fr-FR", { hour: "2-digit
 const nightDate = (ts) => new Date(ts - NIGHT_SHIFT_H * 3600e3);
 const nightKey = (ts) => { const d = nightDate(ts); return `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`; };
 
-// Vibration : navigator.vibrate (Android) ou astuce de l'interrupteur natif (iPhone, iOS 18+)
-const hapticEl = (() => {
-  const label = document.createElement("label");
-  label.setAttribute("aria-hidden", "true");
-  label.style.cssText = "position:fixed;left:-200px;top:0;width:1px;height:1px;opacity:0;pointer-events:none;";
-  const input = document.createElement("input");
-  input.type = "checkbox";
-  input.setAttribute("switch", "");
-  input.tabIndex = -1;
-  label.appendChild(input);
-  document.body.appendChild(label);
-  return label;
-})();
+// Vibration
+// • Android : navigator.vibrate, appelable depuis le code.
+// • iPhone : le seul retour haptique offert au web est celui d'un <input type="checkbox" switch>.
+//   Depuis juin 2026, iOS ne le joue plus pour un clic simulé (label.click()) : il faut un vrai
+//   toucher. On pose donc un label invisible sur chaque bouton, qui transmet le toucher à
+//   l'interrupteur (même technique que Mooderia, paquet « ios-haptics »).
+const IS_IOS = /iPad|iPhone|iPod/.test(navigator.userAgent)
+  || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+const HAPTIC_TARGETS = ".key, .pad-row .btn, .np, .seg button, .erow, .fab";
 function haptic() {
-  try {
-    if (navigator.vibrate && navigator.vibrate(12)) return;
-    hapticEl.click();
-  } catch {}
+  if (!navigator.vibrate) return;
+  try { navigator.vibrate(10); } catch {}
+}
+function addHapticTargets() {
+  if (!IS_IOS) return;
+  $app.querySelectorAll(HAPTIC_TARGETS).forEach((el) => {
+    if (el.querySelector(":scope > .haptic-hit")) return;
+    const label = document.createElement("label");
+    label.className = "haptic-hit";
+    label.setAttribute("aria-hidden", "true");
+    const sw = document.createElement("input");
+    sw.type = "checkbox";
+    sw.setAttribute("switch", "");
+    sw.tabIndex = -1;
+    // Le clic renvoyé par le label à l'interrupteur ne doit pas déclencher l'action une 2e fois
+    sw.addEventListener("click", (e) => e.stopPropagation());
+    label.appendChild(sw);
+    el.appendChild(label);
+  });
 }
 const HAPTIC_ACTIONS = new Set(["card", "digit", "sign", "back", "clear", "finish", "sec", "np", "save", "next", "new-round", "mode", "sel"]);
 
@@ -683,6 +694,7 @@ function render() {
   try { sel = fid ? [a.selectionStart, a.selectionEnd] : null; } catch {}
 
   $app.innerHTML = view();
+  addHapticTargets();
   if (S.sheet) S.sheet.fresh = false;
   if (S.taunt && !S.sheet) S.taunt.fresh = false;
   document.documentElement.classList.toggle("lock", !!S.sheet);
