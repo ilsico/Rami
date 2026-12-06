@@ -1,5 +1,5 @@
 // Service worker : l'appli s'ouvre même sans réseau (les scores se synchronisent au retour du réseau)
-const CACHE = "rami-v6";
+const CACHE = "rami-v7";
 const SHELL = [
   "./", "./index.html", "./style.css", "./app.js", "./manifest.webmanifest",
   "./icons/icon-192.png", "./icons/icon-512.png", "./icons/apple-touch-icon.png",
