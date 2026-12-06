@@ -24,11 +24,11 @@ const db = getDatabase(fbApp);
 
 // Barème des cartes (modifiable ici)
 const CARDS = [
-  { k: "A", label: "As", v: 11 },
   ...[2, 3, 4, 5, 6, 7, 8, 9, 10].map((n) => ({ k: String(n), label: String(n), v: n })),
   { k: "V", label: "V", v: 10 },
   { k: "D", label: "D", v: 10 },
   { k: "R", label: "R", v: 10 },
+  { k: "A", label: "As", v: 11 },
   { k: "J", label: "Joker", v: 20 },
 ];
 const CARD = Object.fromEntries(CARDS.map((c) => [c.k, c]));
