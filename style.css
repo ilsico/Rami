@@ -284,3 +284,9 @@ html { min-height: calc(100% + env(safe-area-inset-top, 0px)); }
 .key:active, .pad-row .btn:active, .np:active { transform: scale(.92); }
 .erow { transition: border-color .15s, box-shadow .15s; }
 .eval { transition: transform .15s; }
+
+/* Label invisible qui transmet le toucher à un interrupteur caché (vibration iPhone) */
+.key, .pad-row .btn, .np, .seg button, .erow { position: relative; }
+.np { z-index: 1; }
+.haptic-hit { position: absolute; inset: 0; z-index: 0; border-radius: inherit; touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
+.haptic-hit input { position: absolute; width: 1px; height: 1px; margin: 0; visibility: hidden; }
