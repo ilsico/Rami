@@ -233,3 +233,8 @@ svg { display: block; }
 body::before { content: ""; position: fixed; top: 0; left: 0; right: 0; height: var(--safe-t); background: var(--felt); z-index: 100; pointer-events: none; }
 html { background: var(--felt); }
 body { min-height: 100vh; background: var(--bg); }
+
+/* Contournement des bugs d'affichage iOS 26 en mode écran d'accueil :
+   la barre du bas est prolongée vers le bas pour masquer une éventuelle bande vide */
+html { min-height: calc(100% + env(safe-area-inset-top, 0px)); }
+.tabbar::after { content: ""; position: absolute; left: 0; right: 0; top: 100%; height: 160px; background: rgba(255,253,248,.96); }
