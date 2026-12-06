@@ -59,6 +59,7 @@ const S = {
   newPlayer: "",
   start: {
     names: ["", ""],
+    starts: ["", ""],
     join: (new URLSearchParams(location.search).get("g") || "").toUpperCase().slice(0, 6),
   },
 };
@@ -232,11 +233,13 @@ function leave(msg = "") {
 }
 
 async function createGroup() {
-  const names = S.start.names.map((n) => n.trim()).filter(Boolean);
-  if (names.length < 2) return toast("Il faut au moins 2 joueurs");
+  const list = S.start.names
+    .map((n, i) => ({ name: n.trim().slice(0, 30), start: parseInt(S.start.starts[i], 10) || 0 }))
+    .filter((p) => p.name);
+  if (list.length < 2) return toast("Il faut au moins 2 joueurs");
   const players = {};
-  names.forEach((name, i) => {
-    players[newId()] = { name: name.slice(0, 30), color: COLORS[i % COLORS.length], order: i, start: 0 };
+  list.forEach((p, i) => {
+    players[newId()] = { name: p.name, color: COLORS[i % COLORS.length], order: i, start: p.start };
   });
   S.loading = true;
   render();
@@ -414,8 +417,8 @@ const A = {
     render();
     toast(`${name} ajouté avec ${fmt(start)} pts`);
   },
-  "start-add"() { if (S.start.names.length < 8) S.start.names.push(""); render(); },
-  "start-remove"(b) { S.start.names.splice(+b.dataset.i, 1); render(); },
+  "start-add"() { if (S.start.names.length < 8) { S.start.names.push(""); S.start.starts.push(""); } render(); },
+  "start-remove"(b) { S.start.names.splice(+b.dataset.i, 1); S.start.starts.splice(+b.dataset.i, 1); render(); },
   create() { createGroup(); },
   join() {
     const code = S.start.join.trim().toUpperCase();
@@ -434,6 +437,13 @@ $app.addEventListener("click", (e) => {
 $app.addEventListener("input", (e) => {
   const t = e.target;
   if (t.dataset.startName !== undefined) S.start.names[+t.dataset.startName] = t.value;
+  else if (t.dataset.startPts !== undefined) {
+    t.value = t.value.replace(/[^0-9-]/g, "").slice(0, 6);
+    S.start.starts[+t.dataset.startPts] = t.value;
+  } else if (t.dataset.editStart) {
+    t.value = t.value.replace(/[^0-9-]/g, "").slice(0, 6);
+    S.drafts["start-" + t.dataset.editStart] = t.value;
+  }
   else if (t.dataset.fid === "join") {
     t.value = t.value.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 6);
     S.start.join = t.value;
@@ -443,6 +453,16 @@ $app.addEventListener("input", (e) => {
 
 $app.addEventListener("change", (e) => {
   const t = e.target;
+  if (t.dataset.editStart) {
+    const pid = t.dataset.editStart;
+    delete S.drafts["start-" + pid];
+    const v = parseInt(t.value, 10) || 0;
+    if (v !== (S.group.players[pid]?.start || 0)) {
+      update(groupRef(`players/${pid}`), { start: v }).catch(writeErr);
+      toast("Points de départ modifiés");
+    } else render();
+    return;
+  }
   if (!t.dataset.rename) return;
   const pid = t.dataset.rename;
   const name = t.value.trim().slice(0, 30);
@@ -456,7 +476,7 @@ $app.addEventListener("keydown", (e) => {
   const t = e.target;
   if (t.dataset.fid === "join") A.join();
   else if (t.dataset.fid === "newp") A["add-player"]();
-  else if (t.dataset.rename) t.blur();
+  else if (t.dataset.rename || t.dataset.editStart) t.blur();
 });
 
 // ---------------------------------------------------------------------------
@@ -642,6 +662,19 @@ function settingsView(c) {
     </div>
 
     <div class="sec">
+      <div class="sec-h">Points de départ</div>
+      <div class="box">
+        ${c.players.filter((p) => !p.hidden).map((p) => `
+          <div class="prow" style="--pc:${p.color}">
+            <span class="dot-s"></span>
+            <span class="pn">${esc(p.name)}</span>
+            <input class="input pts" data-fid="st-${p.id}" data-edit-start="${p.id}" value="${esc(S.drafts["start-" + p.id] ?? String(p.start || 0))}" inputmode="numeric" autocomplete="off" aria-label="Points de départ de ${esc(p.name)}">
+          </div>`).join("")}
+        <p class="hint">Les points que chacun avait avant de commencer à utiliser l'appli. Ils s'ajoutent au total.</p>
+      </div>
+    </div>
+
+    <div class="sec">
       <div class="sec-h">Code du compteur</div>
       <div class="box">
         <button class="code-big" data-action="copy-code">${esc(S.code)}</button>
@@ -721,6 +754,7 @@ function startView() {
   const names = S.start.names.map((n, i) => `
     <div class="namerow">
       <input class="input" data-fid="sn-${i}" data-start-name="${i}" placeholder="Joueur ${i + 1}" value="${esc(n)}" maxlength="30" autocomplete="off">
+      <input class="input pts" data-fid="sp-${i}" data-start-pts="${i}" placeholder="0" value="${esc(S.start.starts[i] ?? "")}" inputmode="numeric" autocomplete="off" aria-label="Points de départ">
       ${S.start.names.length > 2 ? `<button class="icon-btn light" data-action="start-remove" data-i="${i}" aria-label="Retirer">${I.close}</button>` : ""}
     </div>`).join("");
 
@@ -745,6 +779,8 @@ function startView() {
     <div class="or">ou</div>
     <section class="box">
       <h2>Nouveau compteur</h2>
+      <p class="hint">Si vous aviez déjà des points avant l'appli, mets-les à droite de chaque prénom.</p>
+      <div class="namehead"><span>Prénom</span><span>Points de départ</span></div>
       ${names}
       <button class="link add" data-action="start-add">+ Ajouter un joueur</button>
       <button class="btn primary full" data-action="create">Créer le compteur</button>
