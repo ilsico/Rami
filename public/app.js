@@ -90,7 +90,7 @@ const nightKey = (ts) => { const d = nightDate(ts); return `${d.getFullYear()}-$
 //   l'interrupteur (même technique que Mooderia, paquet « ios-haptics »).
 const IS_IOS = /iPad|iPhone|iPod/.test(navigator.userAgent)
   || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
-const HAPTIC_TARGETS = ".key, .pad-row .btn, .np, .seg button, .erow, .fab";
+const HAPTIC_TARGETS = ".key, .pad-row .btn, .seg button, .erow, .fab";
 function haptic() {
   if (!navigator.vibrate) return;
   try { navigator.vibrate(10); } catch {}
@@ -112,7 +112,7 @@ function addHapticTargets() {
     el.appendChild(label);
   });
 }
-const HAPTIC_ACTIONS = new Set(["card", "digit", "sign", "back", "clear", "finish", "sec", "np", "save", "next", "new-round", "mode", "sel"]);
+const HAPTIC_ACTIONS = new Set(["card", "digit", "sign", "back", "clear", "finish", "special", "save", "next", "new-round", "mode", "sel"]);
 
 let toastTimer;
 function toast(msg) {
@@ -141,10 +141,10 @@ function compute(g) {
     .map(([id, r]) => ({ id, ...r, ts: typeof r.ts === "number" ? r.ts : Date.now(), scores: r.scores || {} }))
     .sort((a, b) => a.ts - b.ts);
 
-  const totals = {}, roundWins = {}, nightWins = {}, streak = {}, best = {}, secs = {};
+  const totals = {}, roundWins = {}, nightWins = {}, streak = {}, best = {}, secs = {}, mols = {};
   players.forEach((p) => {
     totals[p.id] = p.start || 0; roundWins[p.id] = 0; nightWins[p.id] = 0;
-    streak[p.id] = 0; best[p.id] = 0; secs[p.id] = 0;
+    streak[p.id] = 0; best[p.id] = 0; secs[p.id] = 0; mols[p.id] = 0;
   });
 
   rounds.forEach((r, i) => {
@@ -154,7 +154,11 @@ function compute(g) {
     r.winners = vals.filter(([, v]) => v === min).map(([pid]) => pid);
     vals.forEach(([pid, v]) => { totals[pid] += v; });
     r.winners.forEach((pid) => roundWins[pid]++);
-    if (r.sec && byId[r.sec]) secs[r.sec]++;
+    // Rami sec : les autres prennent 200. Rami molle : leurs points sont doublés.
+    // (Anciennes manches : « sec » sans « np » correspond à un rami molle.)
+    r.kind = r.mol ? "mol" : r.sec ? (r.np ? "sec" : "mol") : null;
+    r.special = r.mol || r.sec || null;
+    if (r.kind && byId[r.special]) (r.kind === "sec" ? secs : mols)[r.special]++;
     // Séries de manches gagnées d'affilée
     r.broken = [];
     vals.forEach(([pid]) => {
@@ -198,7 +202,7 @@ function compute(g) {
 
   const active = players.filter((p) => !p.hidden);
   const ranking = [...active].sort((a, b) => totals[a.id] - totals[b.id]);
-  return { players, byId, active, rounds, totals, roundWins, nightWins, nights, ranking, streak, best, secs };
+  return { players, byId, active, rounds, totals, roundWins, nightWins, nights, ranking, streak, best, secs, mols };
 }
 
 // ---------------------------------------------------------------------------
@@ -225,17 +229,17 @@ const TAUNTS = {
     "{w} : {n} victoires d'affilée. {l} : {n} bonnes raisons de changer de jeu.",
     "{n} d'affilée. Il faudrait peut-être prévenir {l} que la partie a commencé.",
   ],
-  sec200: [
-    "{w} pose tout d'un coup. {l} n'avait rien posé : 200 points dans la vue.",
+  sec: [
+    "{w} pose tout d'un coup. 200 points dans la vue pour {l}.",
     "Rami sec de {w}. {l} prend 200 points et une leçon gratuite.",
-    "{w} sort sec. {l} encaisse 200 points sans avoir rien posé. Ça fait mal.",
-    "200 points pour {l}. Fallait poser, fallait poser…",
+    "{w} sort sec. {l} encaisse 200 points. Ça fait mal.",
+    "200 points pour {l}. Rien vu venir, hein ?",
   ],
-  sec2: [
-    "Rami sec de {w} ! Les points de {l} sont doublés. Ça pique.",
-    "{w} sort sec. {l} paie le double, tarif spécial.",
-    "Sec et sans pitié : {w} double l'addition de {l}.",
-    "{w} n'a même pas pris le temps de poser. {l} prend le double.",
+  mol: [
+    "Rami molle de {w} ! Les points de {l} sont doublés. Ça pique.",
+    "{w} sort en rami molle. {l} paie le double, tarif spécial.",
+    "Rami molle et sans pitié : {w} double l'addition de {l}.",
+    "{w} fait un rami molle. {l} prend le double, merci au revoir.",
   ],
   broken: [
     "{b} casse la série de {n} de {w}. Il était temps.",
@@ -243,6 +247,7 @@ const TAUNTS = {
     "{b} arrête le massacre : la série de {n} de {w}, c'est fini.",
   ],
 };
+const SP_LABEL = { sec: "Rami sec", mol: "Rami molle" };
 const hashStr = (str) => [...str].reduce((h, ch) => (h * 31 + ch.charCodeAt(0)) >>> 0, 7);
 const pick = (list, seed) => list[hashStr(seed) % list.length];
 const fill = (t, o) => t.replace(/\{(\w)\}/g, (_, k) => o[k] ?? "");
@@ -250,14 +255,12 @@ const fill = (t, o) => t.replace(/\{(\w)\}/g, (_, k) => o[k] ?? "");
 function eventFor(c, r) {
   const names = (ids) => ids.map((id) => c.byId[id]?.name || "?").join(" et ");
   const players = Object.keys(r.scores).filter((pid) => c.byId[pid]);
-  if (r.sec && c.byId[r.sec]) {
-    const others = players.filter((pid) => pid !== r.sec);
-    const np = others.filter((pid) => r.np && r.np[pid]);
-    const list = np.length ? TAUNTS.sec200 : TAUNTS.sec2;
-    let text = fill(pick(list, r.id), { w: names([r.sec]), l: names(np.length ? np : others) });
-    const n = r.streak[r.sec];
+  if (r.kind && c.byId[r.special]) {
+    const others = players.filter((pid) => pid !== r.special);
+    let text = fill(pick(TAUNTS[r.kind], r.id), { w: names([r.special]), l: names(others) });
+    const n = r.streak[r.special];
     if (n >= 3) text += ` Et ça fait ${n} d'affilée.`;
-    return { title: "Rami sec", text };
+    return { title: SP_LABEL[r.kind], text };
   }
   if (r.winners.length === 1) {
     const w = r.winners[0];
@@ -413,20 +416,21 @@ function openSheet(roundId = null) {
     if (!r) return;
     const order = c.players.filter((p) => p.id in r.scores).map((p) => p.id);
     order.forEach((pid) => (entries[pid] = { cards: [], text: String(r.scores[pid]) }));
-    S.sheet = { roundId, n: r.n, ts: r.ts, order, entries, sel: order[0], mode: "digits", sec: null, np: {}, wasSec: !!r.sec, fresh: true };
+    S.sheet = { roundId, n: r.n, ts: r.ts, order, entries, sel: order[0], mode: "digits", sp: null, wasKind: r.kind, fresh: true };
   } else {
     if (c.active.length < 2) return toast("Ajoute au moins 2 joueurs dans Réglages");
     const order = c.active.map((p) => p.id);
     order.forEach((pid) => (entries[pid] = { cards: [], text: "" }));
-    S.sheet = { roundId: null, n: c.rounds.length + 1, order, entries, sel: order[0], mode: "cards", sec: null, np: {}, fresh: true };
+    S.sheet = { roundId: null, n: c.rounds.length + 1, order, entries, sel: order[0], mode: "cards", sp: null, fresh: true };
   }
   render();
 }
 
-// Score final d'un joueur dans la saisie (avec les règles du rami sec)
+// Score final d'un joueur dans la saisie
+// Rami sec : les autres prennent 200 d'office. Rami molle : leurs points restants sont doublés.
 function finalValue(sh, pid) {
-  if (sh.sec && pid !== sh.sec) {
-    if (sh.np[pid]) return 200;
+  if (sh.sp && pid !== sh.sp.pid) {
+    if (sh.sp.type === "sec") return 200;
     const v = entryValue(sh.entries[pid]);
     return v === null ? null : v * 2;
   }
@@ -456,11 +460,7 @@ function saveRound() {
   if (sh.roundId) update(groupRef(`rounds/${sh.roundId}`), { scores }).catch(writeErr);
   else {
     const round = { ts: serverTimestamp(), scores, by: S.uid };
-    if (sh.sec) {
-      round.sec = sh.sec;
-      const np = Object.fromEntries(sh.order.filter((pid) => pid !== sh.sec && sh.np[pid]).map((pid) => [pid, true]));
-      if (Object.keys(np).length) round.np = np;
-    }
+    if (sh.sp) round[sh.sp.type] = sh.sp.pid;
     push(groupRef("rounds"), round).catch(writeErr);
   }
   const edited = !!sh.roundId;
@@ -515,27 +515,21 @@ const A = {
   },
   finish() {
     const e = S.sheet.entries[S.sheet.sel];
-    if (S.sheet.sec === S.sheet.sel) S.sheet.sec = null;
+    if (S.sheet.sp && S.sheet.sp.pid === S.sheet.sel) S.sheet.sp = null;
     e.text = "0"; e.cards = [];
     selectNextEmpty();
     render();
   },
   next() { selectNextEmpty(); render(); },
-  sec() {
+  // Rami sec / Rami molle : le joueur sélectionné est celui qui l'a fait
+  special(b) {
     const sh = S.sheet;
-    if (sh.sec === sh.sel) { sh.sec = null; render(); return; }
-    sh.sec = sh.sel;
-    sh.np = {};
+    const type = b.dataset.type;
+    if (sh.sp && sh.sp.type === type && sh.sp.pid === sh.sel) { sh.sp = null; render(); return; }
+    sh.sp = { type, pid: sh.sel };
     const e = sh.entries[sh.sel];
     e.text = "0"; e.cards = [];
     selectNextEmpty();
-    render();
-  },
-  np(b) {
-    const sh = S.sheet;
-    const pid = b.dataset.pid;
-    sh.np[pid] = !sh.np[pid];
-    sh.sel = pid;
     render();
   },
   "close-taunt"() { S.taunt = null; render(); },
@@ -612,10 +606,10 @@ $app.addEventListener("click", (e) => {
   if (HAPTIC_ACTIONS.has(action)) haptic();
   // Sélecteur pour retrouver le même bouton après le rendu et l'animer
   let sel = `[data-action="${action}"]`;
-  for (const k of ["k", "d", "pid", "mode"]) if (b.dataset[k] !== undefined) sel += `[data-${k}="${b.dataset[k]}"]`;
+  for (const k of ["k", "d", "pid", "mode", "type"]) if (b.dataset[k] !== undefined) sel += `[data-${k}="${b.dataset[k]}"]`;
   A[action]?.(b, e);
   const nb = $app.querySelector(sel);
-  if (nb && nb.matches(".key, .pad-row .btn, .np, .seg button")) {
+  if (nb && nb.matches(".key, .pad-row .btn, .seg button")) {
     nb.classList.remove("tap");
     void nb.offsetWidth;
     nb.classList.add("tap");
@@ -794,12 +788,13 @@ function boardView(c) {
       <div class="sec">
         <div class="sec-h">Séries</div>
         <div class="box series">
-          <div class="series-head"><span></span><span>En cours</span><span>Record</span><span>Rami sec</span></div>
+          <div class="series-head"><span></span><span>En cours</span><span>Record</span><span>Sec</span><span>Molle</span></div>
           ${c.ranking.map((p) => `<div class="series-row" style="--pc:${p.color}">
             <span class="pn"><i class="dot-s"></i>${esc(p.name)}</span>
             <span class="${c.streak[p.id] >= 3 ? "hot" : ""}">${c.streak[p.id] >= 2 ? I.flame : ""}${c.streak[p.id]}</span>
             <span>${c.best[p.id]}</span>
             <span>${c.secs[p.id]}</span>
+            <span>${c.mols[p.id]}</span>
           </div>`).join("")}
         </div>
       </div>
@@ -824,7 +819,7 @@ function historyView(c) {
     const rounds = open
       ? `<ul class="rounds">${[...n.rounds].reverse().map((r) => `<li>
           <button class="round" data-action="edit-round" data-id="${r.id}">
-            <span class="rn">#${r.n}</span><span class="rt">${timeOf(r.ts)}</span>${r.sec ? `<span class="badge-sec">SEC</span>` : ""}${chips(c, r.scores, r.winners)}
+            <span class="rn">#${r.n}</span><span class="rt">${timeOf(r.ts)}</span>${r.kind ? `<span class="badge-sec ${r.kind}">${r.kind === "sec" ? "SEC" : "MOLLE"}</span>` : ""}${chips(c, r.scores, r.winners)}
           </button></li>`).join("")}</ul>`
       : "";
     return `<section class="night ${open ? "open" : ""}">
@@ -914,17 +909,16 @@ function sheetView(c) {
     const e = sh.entries[pid];
     const raw = entryValue(e);
     const v = finalValue(sh, pid);
-    const isSec = sh.sec === pid;
-    const victim = sh.sec && !isSec;
+    const isAuthor = sh.sp && sh.sp.pid === pid;
+    const victim = sh.sp && !isAuthor;
     let detail = e.cards.length ? e.cards.map((k) => CARD[k].label).join(" · ") : "";
-    if (isSec) detail = "Rami sec !";
-    else if (victim && sh.np[pid]) detail = "N'a pas posé : 200";
+    if (isAuthor) detail = SP_LABEL[sh.sp.type] + " !";
+    else if (victim && sh.sp.type === "sec") detail = "Rami sec : 200 d'office";
     else if (victim && raw !== null) detail = `${detail ? detail + " → " : ""}${fmt(raw)} ×2`;
-    else if (!detail && sh.sel === pid && v === null) detail = victim ? "Ses points seront doublés" : "Touche les cartes restantes";
-    return `<button class="erow ${sh.sel === pid ? "sel" : ""} ${isSec ? "is-sec" : ""}" data-action="sel" data-pid="${pid}" style="--pc:${p.color}">
+    else if (!detail && sh.sel === pid && v === null) detail = victim ? "Rami molle : ses points seront doublés" : "Touche les cartes restantes";
+    return `<button class="erow ${sh.sel === pid ? "sel" : ""} ${isAuthor ? "is-sec" : ""}" data-action="sel" data-pid="${pid}" style="--pc:${p.color}">
       <span class="dot"></span>
       <span class="ename-wrap"><span class="ename">${esc(p.name)}</span><span class="ecards">${esc(detail)}</span></span>
-      ${victim ? `<span class="np ${sh.np[pid] ? "on" : ""}" data-action="np" data-pid="${pid}" role="button">Pas posé</span>` : ""}
       <span class="eval ${v === null ? "empty" : ""}">${v === null ? "<i></i>" : fmt(v)}</span>
     </button>`;
   }).join("");
@@ -947,7 +941,7 @@ function sheetView(c) {
   return `<div class="sheet ${sh.fresh ? "enter" : ""}" role="dialog" aria-label="Saisie de la manche">
     <div class="sheet-top">
       <button class="icon-btn" data-action="close-sheet" aria-label="Fermer">${I.close}</button>
-      <div class="sheet-title">${sh.roundId ? "Modifier la manche" : "Manche"} ${sh.n}<small>${when}${sh.wasSec ? " · rami sec, points déjà comptés" : ""}</small></div>
+      <div class="sheet-title">${sh.roundId ? "Modifier la manche" : "Manche"} ${sh.n}<small>${when}${sh.wasKind ? ` · ${SP_LABEL[sh.wasKind].toLowerCase()}, points déjà comptés` : ""}</small></div>
       ${sh.roundId ? `<button class="icon-btn danger" data-action="delete-round">Suppr.</button>` : ""}
     </div>
     <div class="entries">${rows}</div>
@@ -959,8 +953,10 @@ function sheetView(c) {
       ${keys}
       <div class="pad-row">
         <button class="btn ghost" data-action="finish">A fini · 0</button>
-        ${sh.roundId ? `<button class="btn ghost" data-action="clear">Effacer</button>`
-          : `<button class="btn ghost ${sh.sec && sh.sec === sh.sel ? "sec-on" : ""}" data-action="sec">Rami sec</button>`}
+        ${sh.roundId ? `<button class="btn ghost" data-action="clear">Effacer</button>` : ["mol", "sec"].map((t) =>
+          `<button class="btn ghost ${sh.sp && sh.sp.type === t && sh.sp.pid === sh.sel ? "sec-on" : ""}" data-action="special" data-type="${t}">${SP_LABEL[t]}</button>`).join("")}
+      </div>
+      <div class="pad-row">
         ${allFilled
           ? `<button class="btn primary" data-action="save">Enregistrer</button>`
           : `<button class="btn primary" data-action="next">Suivant</button>`}
