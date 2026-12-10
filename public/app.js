@@ -141,10 +141,10 @@ function compute(g) {
     .map(([id, r]) => ({ id, ...r, ts: typeof r.ts === "number" ? r.ts : Date.now(), scores: r.scores || {} }))
     .sort((a, b) => a.ts - b.ts);
 
-  const totals = {}, roundWins = {}, nightWins = {}, streak = {}, best = {}, secs = {}, mols = {};
+  const totals = {}, roundWins = {}, nightWins = {}, streak = {}, best = {}, secs = {}, mols = {}, ramis = {};
   players.forEach((p) => {
     totals[p.id] = p.start || 0; roundWins[p.id] = 0; nightWins[p.id] = 0;
-    streak[p.id] = 0; best[p.id] = 0; secs[p.id] = 0; mols[p.id] = 0;
+    streak[p.id] = 0; best[p.id] = 0; secs[p.id] = 0; mols[p.id] = 0; ramis[p.id] = 0;
   });
 
   rounds.forEach((r, i) => {
@@ -156,9 +156,10 @@ function compute(g) {
     r.winners.forEach((pid) => roundWins[pid]++);
     // Rami sec : les autres prennent 200. Rami molle : leurs points sont doublés.
     // (Anciennes manches : « sec » sans « np » correspond à un rami molle.)
-    r.kind = r.mol ? "mol" : r.sec ? (r.np ? "sec" : "mol") : null;
-    r.special = r.mol || r.sec || null;
-    if (r.kind && byId[r.special]) (r.kind === "sec" ? secs : mols)[r.special]++;
+    // Rami : les autres (qui n'ont rien posé) prennent 100.
+    r.kind = r.rami ? "rami" : r.mol ? "mol" : r.sec ? (r.np ? "sec" : "mol") : null;
+    r.special = r.rami || r.mol || r.sec || null;
+    if (r.kind && byId[r.special]) ({ rami: ramis, sec: secs, mol: mols })[r.kind][r.special]++;
     // Séries de manches gagnées d'affilée
     r.broken = [];
     vals.forEach(([pid]) => {
@@ -202,7 +203,7 @@ function compute(g) {
 
   const active = players.filter((p) => !p.hidden);
   const ranking = [...active].sort((a, b) => totals[a.id] - totals[b.id]);
-  return { players, byId, active, rounds, totals, roundWins, nightWins, nights, ranking, streak, best, secs, mols };
+  return { players, byId, active, rounds, totals, roundWins, nightWins, nights, ranking, streak, best, secs, mols, ramis };
 }
 
 // ---------------------------------------------------------------------------
@@ -229,6 +230,12 @@ const TAUNTS = {
     "{w} : {n} victoires d'affilée. {l} : {n} bonnes raisons de changer de jeu.",
     "{n} d'affilée. Il faudrait peut-être prévenir {l} que la partie a commencé.",
   ],
+  rami: [
+    "Rami de {w}. {l} n'a rien posé : 100 points, merci pour la participation.",
+    "{w} fait rami pendant que {l} admire ses cartes. 100 points.",
+    "{l} n'a rien posé. {w} ramasse, {l} prend 100.",
+    "100 points pour {l}. Poser, c'est pas interdit, tu sais.",
+  ],
   sec: [
     "{w} pose tout d'un coup. 200 points dans la vue pour {l}.",
     "Rami sec de {w}. {l} prend 200 points et une leçon gratuite.",
@@ -247,7 +254,8 @@ const TAUNTS = {
     "{b} arrête le massacre : la série de {n} de {w}, c'est fini.",
   ],
 };
-const SP_LABEL = { sec: "Rami sec", mol: "Rami molle" };
+const SP_LABEL = { rami: "Rami", mol: "Rami molle", sec: "Rami sec" };
+const SP_POINTS = { rami: 100, sec: 200 }; // points d'office pour les autres (molle : doublés)
 const hashStr = (str) => [...str].reduce((h, ch) => (h * 31 + ch.charCodeAt(0)) >>> 0, 7);
 const pick = (list, seed) => list[hashStr(seed) % list.length];
 const fill = (t, o) => t.replace(/\{(\w)\}/g, (_, k) => o[k] ?? "");
@@ -430,7 +438,7 @@ function openSheet(roundId = null) {
 // Rami sec : les autres prennent 200 d'office. Rami molle : leurs points restants sont doublés.
 function finalValue(sh, pid) {
   if (sh.sp && pid !== sh.sp.pid) {
-    if (sh.sp.type === "sec") return 200;
+    if (SP_POINTS[sh.sp.type]) return SP_POINTS[sh.sp.type];
     const v = entryValue(sh.entries[pid]);
     return v === null ? null : v * 2;
   }
@@ -788,11 +796,12 @@ function boardView(c) {
       <div class="sec">
         <div class="sec-h">Séries</div>
         <div class="box series">
-          <div class="series-head"><span></span><span>En cours</span><span>Record</span><span>Sec</span><span>Molle</span></div>
+          <div class="series-head"><span></span><span>Série</span><span>Record</span><span>Rami</span><span>Sec</span><span>Molle</span></div>
           ${c.ranking.map((p) => `<div class="series-row" style="--pc:${p.color}">
             <span class="pn"><i class="dot-s"></i>${esc(p.name)}</span>
             <span class="${c.streak[p.id] >= 3 ? "hot" : ""}">${c.streak[p.id] >= 2 ? I.flame : ""}${c.streak[p.id]}</span>
             <span>${c.best[p.id]}</span>
+            <span>${c.ramis[p.id]}</span>
             <span>${c.secs[p.id]}</span>
             <span>${c.mols[p.id]}</span>
           </div>`).join("")}
@@ -819,7 +828,7 @@ function historyView(c) {
     const rounds = open
       ? `<ul class="rounds">${[...n.rounds].reverse().map((r) => `<li>
           <button class="round" data-action="edit-round" data-id="${r.id}">
-            <span class="rn">#${r.n}</span><span class="rt">${timeOf(r.ts)}</span>${r.kind ? `<span class="badge-sec ${r.kind}">${r.kind === "sec" ? "SEC" : "MOLLE"}</span>` : ""}${chips(c, r.scores, r.winners)}
+            <span class="rn">#${r.n}</span><span class="rt">${timeOf(r.ts)}</span>${r.kind ? `<span class="badge-sec ${r.kind}">${({ rami: "RAMI", sec: "SEC", mol: "MOLLE" })[r.kind]}</span>` : ""}${chips(c, r.scores, r.winners)}
           </button></li>`).join("")}</ul>`
       : "";
     return `<section class="night ${open ? "open" : ""}">
@@ -913,7 +922,7 @@ function sheetView(c) {
     const victim = sh.sp && !isAuthor;
     let detail = e.cards.length ? e.cards.map((k) => CARD[k].label).join(" · ") : "";
     if (isAuthor) detail = SP_LABEL[sh.sp.type] + " !";
-    else if (victim && sh.sp.type === "sec") detail = "Rami sec : 200 d'office";
+    else if (victim && SP_POINTS[sh.sp.type]) detail = `${SP_LABEL[sh.sp.type]} : ${SP_POINTS[sh.sp.type]} d'office`;
     else if (victim && raw !== null) detail = `${detail ? detail + " → " : ""}${fmt(raw)} ×2`;
     else if (!detail && sh.sel === pid && v === null) detail = victim ? "Rami molle : ses points seront doublés" : "Touche les cartes restantes";
     return `<button class="erow ${sh.sel === pid ? "sel" : ""} ${isAuthor ? "is-sec" : ""}" data-action="sel" data-pid="${pid}" style="--pc:${p.color}">
@@ -951,12 +960,10 @@ function sheetView(c) {
         <button class="${sh.mode === "digits" ? "on" : ""}" data-action="mode" data-mode="digits">Chiffres</button>
       </div>
       ${keys}
+      ${sh.roundId ? "" : `<div class="pad-row">${["rami", "mol", "sec"].map((t) =>
+        `<button class="btn ghost ${sh.sp && sh.sp.type === t && sh.sp.pid === sh.sel ? "sec-on" : ""}" data-action="special" data-type="${t}">${SP_LABEL[t]}</button>`).join("")}</div>`}
       <div class="pad-row">
-        <button class="btn ghost" data-action="finish">A fini · 0</button>
-        ${sh.roundId ? `<button class="btn ghost" data-action="clear">Effacer</button>` : ["mol", "sec"].map((t) =>
-          `<button class="btn ghost ${sh.sp && sh.sp.type === t && sh.sp.pid === sh.sel ? "sec-on" : ""}" data-action="special" data-type="${t}">${SP_LABEL[t]}</button>`).join("")}
-      </div>
-      <div class="pad-row">
+        <button class="btn ghost" data-action="${sh.roundId ? "clear" : "finish"}">${sh.roundId ? "Effacer" : "A fini · 0"}</button>
         ${allFilled
           ? `<button class="btn primary" data-action="save">Enregistrer</button>`
           : `<button class="btn primary" data-action="next">Suivant</button>`}
