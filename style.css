@@ -253,7 +253,7 @@ html { min-height: calc(100% + env(safe-area-inset-top, 0px)); }
 .streak.hot { color: #fff; background: #E0612F; }
 .lead .streak { background: rgba(255,255,255,.14); color: var(--gold); }
 .lead .streak.hot { background: #E0612F; color: #fff; }
-.series-head, .series-row { display: grid; grid-template-columns: 1fr 70px 64px 70px; align-items: center; text-align: center; }
+.series-head, .series-row { display: grid; grid-template-columns: 1fr 62px 56px 40px 50px; align-items: center; text-align: center; }
 .series-head { font-size: 11px; font-weight: 800; color: var(--muted); text-transform: uppercase; letter-spacing: .05em; padding-bottom: 6px; }
 .series-row { padding: 9px 0; border-top: 1px solid var(--line); font-weight: 800; font-size: 17px; font-variant-numeric: tabular-nums; }
 .series-row .pn { text-align: left; display: flex; align-items: center; padding: 0; font-size: 16px; }
@@ -286,7 +286,10 @@ html { min-height: calc(100% + env(safe-area-inset-top, 0px)); }
 .eval { transition: transform .15s; }
 
 /* Label invisible qui transmet le toucher à un interrupteur caché (vibration iPhone) */
-.key, .pad-row .btn, .np, .seg button, .erow { position: relative; }
+.key, .pad-row .btn, .seg button, .erow { position: relative; }
 .np { z-index: 1; }
 .haptic-hit { position: absolute; inset: 0; z-index: 0; border-radius: inherit; touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
 .haptic-hit input { position: absolute; width: 1px; height: 1px; margin: 0; visibility: hidden; }
+
+.pad-row .btn.ghost { flex: 1; padding: 0 8px; }
+.badge-sec.mol { background: #8A6BB0; }
