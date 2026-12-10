@@ -960,7 +960,7 @@ function sheetView(c) {
         <button class="${sh.mode === "digits" ? "on" : ""}" data-action="mode" data-mode="digits">Chiffres</button>
       </div>
       ${keys}
-      ${sh.roundId ? "" : `<div class="pad-row">${["rami", "mol", "sec"].map((t) =>
+      ${sh.roundId ? "" : `<div class="pad-row">${["sec", "rami", "mol"].map((t) =>
         `<button class="btn ghost ${sh.sp && sh.sp.type === t && sh.sp.pid === sh.sel ? "sec-on" : ""}" data-action="special" data-type="${t}">${SP_LABEL[t]}</button>`).join("")}</div>`}
       <div class="pad-row">
         <button class="btn ghost" data-action="${sh.roundId ? "clear" : "finish"}">${sh.roundId ? "Effacer" : "A fini · 0"}</button>
