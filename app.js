@@ -1068,7 +1068,7 @@ function rulesHTML() {
     <h3>À chaque tour</h3>
     <ul>
       <li>Prends la carte jetée par l'autre <b>ou</b> pioche, dès le premier tour.</li>
-      <li>Pose si tu peux, puis jette une carte.</li>
+      <li>Termine en jetant une carte.</li>
     </ul>
     <h3>Combinaisons</h3>
     <ul>
@@ -1092,9 +1092,9 @@ function rulesHTML() {
     </ul>
     <h3>Fins spéciales</h3>
     <ul>
-      <li><b>Rami sec</b> : tout posé d'un coup. Les autres prennent 200.</li>
+      <li><b>Rami sec</b> : tout posé d'un coup, et l'autre n'a rien posé. Il prend 200.</li>
       <li><b>Rami</b> : posé en plusieurs fois, et l'autre n'a rien posé. Il prend 100.</li>
-      <li><b>Rami molle</b> : les points restants des autres sont doublés.</li>
+      <li><b>Rami molle</b> : tout posé d'un coup comme un rami sec, mais l'autre a déjà posé une partie de ses cartes. Les points qui lui restent en main sont doublés.</li>
     </ul>
     <h3>Décompte</h3>
     <div class="bareme">${CARDS.map((k) => `<span><b>${k.label}</b> ${k.v}</span>`).join("")}</div>
