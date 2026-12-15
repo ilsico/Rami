@@ -41,6 +41,30 @@ const storage = {
   get() { try { return localStorage.getItem(LS_KEY); } catch { return null; } },
   set(v) { try { v ? localStorage.setItem(LS_KEY, v) : localStorage.removeItem(LS_KEY); } catch {} },
 };
+const lsGet = (k) => { try { return JSON.parse(localStorage.getItem(k) || "null"); } catch { return null; } };
+const lsSet = (k, v) => { try { v == null ? localStorage.removeItem(k) : localStorage.setItem(k, JSON.stringify(v)); } catch {} };
+
+// Hors ligne
+// • Le dernier état du compteur est gardé sur le téléphone : l'appli s'ouvre même sans réseau.
+// • Chaque modification passe par une « boîte d'envoi » enregistrée sur le téléphone. Si l'appli
+//   est fermée avant le retour du réseau, les modifications sont renvoyées à la prochaine ouverture.
+const CACHE_KEY = (code) => `rami.cache.${code}`;
+const OUTBOX_KEY = "rami.outbox";
+let OUTBOX = lsGet(OUTBOX_KEY) || [];
+const saveOutbox = () => lsSet(OUTBOX_KEY, OUTBOX.length ? OUTBOX : null);
+
+// Applique des écritures { "chemin/relatif": valeur } sur une copie locale du groupe
+function applyOps(g, ops) {
+  for (const [path, val] of Object.entries(ops)) {
+    const parts = path.split("/");
+    let o = g;
+    for (const k of parts.slice(0, -1)) o = o[k] && typeof o[k] === "object" ? o[k] : (o[k] = {});
+    const last = parts[parts.length - 1];
+    if (val === null) delete o[last];
+    else o[last] = JSON.parse(JSON.stringify(val));
+  }
+  return g;
+}
 
 // ---------------------------------------------------------------------------
 // État
@@ -50,6 +74,7 @@ const S = {
   code: storage.get(),
   group: null,
   loading: true,
+  recap: null,
   online: true,
   error: "",
   view: "board",
@@ -64,6 +89,15 @@ const S = {
   },
 };
 let unsub = null;
+// Ouverture instantanée depuis la copie locale
+if (S.code) {
+  const cached = lsGet(CACHE_KEY(S.code));
+  if (cached) {
+    S.group = cached;
+    OUTBOX.filter((x) => x.code === S.code).forEach((x) => applyOps(S.group, x.ops));
+    S.loading = false;
+  }
+}
 const $app = document.getElementById("app");
 const $toast = document.getElementById("toast");
 
@@ -112,7 +146,7 @@ function addHapticTargets() {
     el.appendChild(label);
   });
 }
-const HAPTIC_ACTIONS = new Set(["card", "digit", "sign", "back", "clear", "finish", "special", "save", "next", "new-round", "mode", "sel"]);
+const HAPTIC_ACTIONS = new Set(["end-night", "card", "digit", "sign", "back", "clear", "finish", "special", "save", "next", "new-round", "mode", "sel"]);
 
 let toastTimer;
 function toast(msg) {
@@ -142,17 +176,59 @@ function compute(g) {
     .sort((a, b) => a.ts - b.ts);
 
   const totals = {}, roundWins = {}, nightWins = {}, streak = {}, best = {}, secs = {}, mols = {}, ramis = {};
+  const lose = {}, deficit = {};
   players.forEach((p) => {
     totals[p.id] = p.start || 0; roundWins[p.id] = 0; nightWins[p.id] = 0;
     streak[p.id] = 0; best[p.id] = 0; secs[p.id] = 0; mols[p.id] = 0; ramis[p.id] = 0;
+    lose[p.id] = 0; deficit[p.id] = 0;
   });
+  const startTotals = { ...totals };
+  // Meneur unique (plus petit total) parmi des joueurs donnés
+  const leaderOf = (pids) => {
+    if (!pids.length) return null;
+    const m = Math.min(...pids.map((pid) => totals[pid]));
+    const l = pids.filter((pid) => totals[pid] === m);
+    return l.length === 1 ? l[0] : null;
+  };
+  let lastLeader = null;
 
   rounds.forEach((r, i) => {
     r.n = i + 1;
     const vals = Object.entries(r.scores).filter(([pid]) => byId[pid]);
+    const pids = vals.map(([pid]) => pid);
     const min = Math.min(...vals.map(([, v]) => v));
     r.winners = vals.filter(([, v]) => v === min).map(([pid]) => pid);
+
+    // Retard maximal de chacun sur le meneur, avant la manche
+    const lb = leaderOf(pids);
+    if (lb) {
+      lastLeader = lb;
+      pids.forEach((pid) => { deficit[pid] = pid === lb ? 0 : Math.max(deficit[pid], totals[pid] - totals[lb]); });
+    }
+    const before = { ...totals };
     vals.forEach(([pid, v]) => { totals[pid] += v; });
+    r.totals = { ...totals };
+
+    // Remontada : passe en tête après avoir eu au moins 100 points de retard
+    const la = leaderOf(pids);
+    r.remontada = null;
+    if (la && lastLeader && la !== lastLeader && deficit[la] >= 100) {
+      r.remontada = { pid: la, over: lastLeader, n: deficit[la] };
+    }
+    if (la) {
+      lastLeader = la;
+      pids.forEach((pid) => { deficit[pid] = pid === la ? 0 : Math.max(deficit[pid], totals[pid] - totals[la]); });
+    }
+    // Paliers de 500 points franchis (le plus petit total gagne : c'est une honte)
+    r.miles = pids
+      .filter((pid) => Math.floor(totals[pid] / 500) > Math.floor(before[pid] / 500))
+      .map((pid) => ({ pid, n: Math.floor(totals[pid] / 500) * 500 }));
+    // Malédiction : 5 défaites d'affilée (puis 10, 15…)
+    r.cursed = [];
+    pids.forEach((pid) => {
+      lose[pid] = r.winners.includes(pid) ? 0 : lose[pid] + 1;
+      if (lose[pid] >= 5 && lose[pid] % 5 === 0) r.cursed.push({ pid, n: lose[pid] });
+    });
     r.winners.forEach((pid) => roundWins[pid]++);
     // Rami sec : les autres prennent 200. Rami molle : leurs points sont doublés.
     // (Anciennes manches : « sec » sans « np » correspond à un rami molle.)
@@ -203,7 +279,7 @@ function compute(g) {
 
   const active = players.filter((p) => !p.hidden);
   const ranking = [...active].sort((a, b) => totals[a.id] - totals[b.id]);
-  return { players, byId, active, rounds, totals, roundWins, nightWins, nights, ranking, streak, best, secs, mols, ramis };
+  return { players, byId, active, rounds, totals, startTotals, roundWins, nightWins, nights, ranking, streak, best, secs, mols, ramis, lose };
 }
 
 // ---------------------------------------------------------------------------
@@ -248,6 +324,24 @@ const TAUNTS = {
     "Rami molle et sans pitié : {w} double l'addition de {l}.",
     "{w} fait un rami molle. {l} prend le double, merci au revoir.",
   ],
+  rem: [
+    "Remontada ! {w} avait {n} points de retard et passe devant {l}. Ça sent le roussi.",
+    "{w} revient de {n} points derrière et double {l}. On appelle ça une remontada.",
+    "{l} avait {n} points d'avance. Avait. {w} est devant.",
+    "Remontada de {w} ! {n} points rattrapés. {l}, il fallait finir le travail.",
+  ],
+  cur: [
+    "{l} : {n} défaites d'affilée. Ce n'est plus de la malchance, c'est une malédiction.",
+    "{n} manches perdues de suite pour {l}. Quelqu'un a cassé un miroir ?",
+    "Malédiction confirmée : {l} perd sa {n}e manche d'affilée. Change de chaise, peut-être.",
+    "{l} enchaîne {n} défaites. Les cartes t'en veulent personnellement.",
+  ],
+  pal: [
+    "{l} franchit la barre des {n} points. Pas de quoi s'en vanter.",
+    "{n} points pour {l}. Un palier, mais dans le mauvais sens.",
+    "Bienvenue dans le club des {n}, {l}. Le moins sélect du jeu.",
+    "{l} passe les {n} points. On encadre le score ?",
+  ],
   broken: [
     "{b} casse la série de {n} de {w}. Il était temps.",
     "Fin de la série de {w} ({n} d'affilée). {b} se réveille enfin.",
@@ -260,33 +354,40 @@ const hashStr = (str) => [...str].reduce((h, ch) => (h * 31 + ch.charCodeAt(0)) 
 const pick = (list, seed) => list[hashStr(seed) % list.length];
 const fill = (t, o) => t.replace(/\{(\w)\}/g, (_, k) => o[k] ?? "");
 
-function eventFor(c, r) {
+// Tous les événements d'une manche, du plus important au moins important
+function eventsFor(c, r) {
   const names = (ids) => ids.map((id) => c.byId[id]?.name || "?").join(" et ");
   const players = Object.keys(r.scores).filter((pid) => c.byId[pid]);
+  const out = [];
+  const add = (title, list, seed, o) => out.push({ title, text: fill(pick(list, r.id + seed), o) });
+  let streakSaid = false;
   if (r.kind && c.byId[r.special]) {
     const others = players.filter((pid) => pid !== r.special);
     let text = fill(pick(TAUNTS[r.kind], r.id), { w: names([r.special]), l: names(others) });
     const n = r.streak[r.special];
-    if (n >= 3) text += ` Et ça fait ${n} d'affilée.`;
-    return { title: SP_LABEL[r.kind], text };
+    if (n >= 3) { text += ` Et ça fait ${n} d'affilée.`; streakSaid = true; }
+    out.push({ title: SP_LABEL[r.kind], text });
   }
-  if (r.winners.length === 1) {
+  if (r.remontada) {
+    const m = r.remontada;
+    add("Remontada", TAUNTS.rem, "r", { w: names([m.pid]), l: names([m.over]), n: fmt(m.n) });
+  }
+  r.cursed.forEach((x) => add("Malédiction", TAUNTS.cur, x.pid, { l: names([x.pid]), n: x.n }));
+  if (!streakSaid && r.winners.length === 1) {
     const w = r.winners[0];
     const n = r.streak[w];
     if (n >= 3) {
       const list = n === 3 ? TAUNTS.s3 : n === 4 ? TAUNTS.s4 : TAUNTS.s5;
       const losers = players.filter((pid) => pid !== w);
-      return { title: `${n} d'affilée`, text: fill(pick(list, r.id), { w: names([w]), l: names(losers), n }) };
+      add(`${n} d'affilée`, list, "s", { w: names([w]), l: names(losers), n });
     }
   }
   if (r.broken.length) {
-    const b = r.broken.sort((x, y) => y.n - x.n)[0];
-    return {
-      title: "Fin de série",
-      text: fill(pick(TAUNTS.broken, r.id), { w: names([b.pid]), b: names(r.winners), n: b.n }),
-    };
+    const b = [...r.broken].sort((x, y) => y.n - x.n)[0];
+    add("Fin de série", TAUNTS.broken, "b", { w: names([b.pid]), b: names(r.winners), n: b.n });
   }
-  return null;
+  r.miles.forEach((x) => add("Palier", TAUNTS.pal, x.pid, { l: names([x.pid]), n: fmt(x.n) }));
+  return out;
 }
 
 // Affiche le message de la dernière manche si elle est nouvelle pour ce téléphone
@@ -300,8 +401,8 @@ function checkEvents(c) {
   if (!seen) return save({ id: last.id, ts: last.ts });
   if (seen.id === last.id || last.ts <= seen.ts) return;
   save({ id: last.id, ts: last.ts });
-  const ev = eventFor(c, last);
-  if (ev) S.taunt = ev;
+  const evs = eventsFor(c, last);
+  if (evs.length) S.taunt = { title: evs[0].title, texts: evs.map((e) => e.text), fresh: true };
 }
 
 // ---------------------------------------------------------------------------
@@ -333,7 +434,8 @@ onValue(ref(db, ".info/connected"), (snap) => {
 
 async function openGroup(code, { returning = false, created = false } = {}) {
   code = code.toUpperCase().trim();
-  S.loading = true;
+  const hasCache = returning && S.group && S.code === code;
+  if (!hasCache) S.loading = true;
   S.error = "";
   render();
 
@@ -342,7 +444,7 @@ async function openGroup(code, { returning = false, created = false } = {}) {
     const write = set(ref(db, `groups/${code}/members/${S.uid}`), true);
     if (returning) {
       write.catch(() => {});
-      await Promise.race([write, sleep(4000)]);
+      if (!hasCache) await Promise.race([write, sleep(4000)]);
     } else {
       try { await write; }
       catch (e) {
@@ -357,11 +459,13 @@ async function openGroup(code, { returning = false, created = false } = {}) {
   S.code = code;
   storage.set(code);
   unsub?.();
+  OUTBOX.filter((x) => x.code === code).forEach(send);
   unsub = onValue(
     ref(db, `groups/${code}`),
     (snap) => {
       if (!snap.exists()) return leave("Ce compteur n'existe plus.");
       S.group = snap.val();
+      lsSet(CACHE_KEY(code), S.group);
       S.loading = false;
       checkEvents(compute(S.group));
       render();
@@ -371,6 +475,11 @@ async function openGroup(code, { returning = false, created = false } = {}) {
 }
 
 function leave(msg = "") {
+  if (S.code) {
+    lsSet(CACHE_KEY(S.code), null);
+    OUTBOX = OUTBOX.filter((x) => x.code !== S.code);
+    saveOutbox();
+  }
   unsub?.();
   unsub = null;
   S.code = null;
@@ -412,6 +521,26 @@ async function createGroup() {
 
 const groupRef = (path = "") => ref(db, `groups/${S.code}${path ? "/" + path : ""}`);
 const writeErr = (e) => { console.error(e); toast("Erreur d'enregistrement"); };
+
+// Toutes les modifications du compteur passent par ici
+const inflight = new Set();
+function write(ops) {
+  const item = { id: newId(), code: S.code, ops };
+  OUTBOX.push(item);
+  saveOutbox();
+  send(item);
+}
+function send(item) {
+  if (!S.uid || inflight.has(item.id)) return; // pas encore connecté : envoyé à l'ouverture du groupe
+  inflight.add(item.id);
+  const done = () => {
+    inflight.delete(item.id);
+    OUTBOX = OUTBOX.filter((x) => x.id !== item.id);
+    saveOutbox();
+    render();
+  };
+  update(ref(db, `groups/${item.code}`), item.ops).then(done, (e) => { done(); writeErr(e); });
+}
 
 // ---------------------------------------------------------------------------
 // Saisie d'une manche
@@ -465,11 +594,12 @@ function saveRound() {
     }
     scores[pid] = v;
   }
-  if (sh.roundId) update(groupRef(`rounds/${sh.roundId}`), { scores }).catch(writeErr);
+  if (sh.roundId) write({ [`rounds/${sh.roundId}/scores`]: scores });
   else {
-    const round = { ts: serverTimestamp(), scores, by: S.uid };
+    // Heure du téléphone : la manche garde sa vraie heure même si elle part plus tard (hors ligne)
+    const round = { ts: Date.now(), scores, by: S.uid || "hors-ligne" };
     if (sh.sp) round[sh.sp.type] = sh.sp.pid;
-    push(groupRef("rounds"), round).catch(writeErr);
+    write({ [`rounds/${newId()}`]: round });
   }
   const edited = !!sh.roundId;
   S.sheet = null;
@@ -541,11 +671,14 @@ const A = {
     render();
   },
   "close-taunt"() { S.taunt = null; render(); },
+  "end-night"(b) { S.recap = { key: b.dataset.key, fresh: true }; render(); confetti(); },
+  "close-recap"() { S.recap = null; render(); },
+  "toggle-rules"() { S.rulesOpen = !S.rulesOpen; render(); },
   save() { saveRound(); },
   "delete-round"() {
     const sh = S.sheet;
     if (!confirm(`Supprimer la manche ${sh.n} ? Les totaux seront recalculés.`)) return;
-    remove(groupRef(`rounds/${sh.roundId}`)).catch(writeErr);
+    write({ [`rounds/${sh.roundId}`]: null });
     S.sheet = null;
     render();
     toast("Manche supprimée");
@@ -576,14 +709,14 @@ const A = {
     const pid = b.dataset.pid;
     const cur = S.group.players[pid]?.color;
     const next = COLORS[(COLORS.indexOf(cur) + 1) % COLORS.length];
-    update(groupRef(`players/${pid}`), { color: next }).catch(writeErr);
+    write({ [`players/${pid}/color`]: next });
   },
   hide(b) {
     const p = S.group.players[b.dataset.pid];
     if (!confirm(`Retirer ${p.name} du tableau ?\nSon historique est conservé et tu pourras le remettre.`)) return;
-    update(groupRef(`players/${b.dataset.pid}`), { hidden: true }).catch(writeErr);
+    write({ [`players/${b.dataset.pid}/hidden`]: true });
   },
-  unhide(b) { update(groupRef(`players/${b.dataset.pid}`), { hidden: null }).catch(writeErr); },
+  unhide(b) { write({ [`players/${b.dataset.pid}/hidden`]: null }); },
   "add-player"() {
     const name = S.newPlayer.trim().slice(0, 30);
     if (!name) return toast("Entre un prénom");
@@ -591,7 +724,7 @@ const A = {
     const start = c.active.length ? Math.max(...c.active.map((p) => c.totals[p.id])) : 0;
     const order = Math.max(-1, ...c.players.map((p) => p.order ?? 0)) + 1;
     const color = COLORS[c.players.length % COLORS.length];
-    set(groupRef(`players/${newId()}`), { name, color, order, start }).catch(writeErr);
+    write({ [`players/${newId()}`]: { name, color, order, start } });
     S.newPlayer = "";
     render();
     toast(`${name} ajouté avec ${fmt(start)} pts`);
@@ -648,7 +781,7 @@ $app.addEventListener("change", (e) => {
     delete S.drafts["start-" + pid];
     const v = parseInt(t.value, 10) || 0;
     if (v !== (S.group.players[pid]?.start || 0)) {
-      update(groupRef(`players/${pid}`), { start: v }).catch(writeErr);
+      write({ [`players/${pid}/start`]: v });
       toast("Points de départ modifiés");
     } else render();
     return;
@@ -657,7 +790,7 @@ $app.addEventListener("change", (e) => {
   const pid = t.dataset.rename;
   const name = t.value.trim().slice(0, 30);
   delete S.drafts[pid];
-  if (name && name !== S.group.players[pid]?.name) update(groupRef(`players/${pid}`), { name }).catch(writeErr);
+  if (name && name !== S.group.players[pid]?.name) write({ [`players/${pid}/name`]: name });
   else render();
 });
 
@@ -677,6 +810,7 @@ const I = {
   board: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg>`,
   history: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>`,
   settings: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="9" cy="7" r="3.2"/><path d="M3 20c0-3.3 2.7-6 6-6s6 2.7 6 6M17 4.5a3 3 0 010 5.6M21 20c0-2.6-1.6-4.8-4-5.6"/></svg>`,
+  stats: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 17l6-6 4 4 8-8M15 7h6v6"/></svg>`,
   share: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 15V3M7.5 7.5L12 3l4.5 4.5M5 12v7a2 2 0 002 2h10a2 2 0 002-2v-7"/></svg>`,
   close: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>`,
   plus: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>`,
@@ -699,6 +833,7 @@ function render() {
   addHapticTargets();
   if (S.sheet) S.sheet.fresh = false;
   if (S.taunt && !S.sheet) S.taunt.fresh = false;
+  if (S.recap) S.recap.fresh = false;
   document.documentElement.classList.toggle("lock", !!S.sheet);
 
   if (fid) {
@@ -714,17 +849,17 @@ function view() {
   if (S.loading) return loadingView();
   if (!S.code || !S.group) return startView();
   const c = compute(S.group);
-  const body = S.view === "history" ? historyView(c) : S.view === "settings" ? settingsView(c) : boardView(c);
+  const body = S.view === "history" ? historyView(c) : S.view === "settings" ? settingsView(c) : S.view === "stats" ? statsView(c) : boardView(c);
   const fab = S.view !== "settings"
     ? `<button class="fab" data-action="new-round">${I.plus}Nouvelle manche</button>` : "";
   const taunt = S.taunt && !S.sheet ? `<div class="taunt ${S.taunt.fresh !== false ? "enter" : ""}" data-action="close-taunt">
       <div class="taunt-card">
         <div class="taunt-title">${esc(S.taunt.title)}</div>
-        <div class="taunt-text">${esc(S.taunt.text)}</div>
+        ${S.taunt.texts.map((t, i) => `<div class="taunt-text ${i ? "more" : ""}">${esc(t)}</div>`).join("")}
         <button class="btn primary full" data-action="close-taunt">Bien reçu</button>
       </div>
     </div>` : "";
-  return `${header()}<main class="main">${body}</main>${fab}${tabbar()}${S.sheet ? sheetView(c) : ""}${taunt}`;
+  return `${header()}<main class="main">${body}</main>${fab}${tabbar()}${S.sheet ? sheetView(c) : ""}${taunt}${S.recap ? recapView(c) : ""}`;
 }
 
 function loadingView() {
@@ -737,15 +872,22 @@ function loadingView() {
 function header() {
   return `<header class="top">
     <div class="brand">Rami</div>
-    ${S.online ? "" : `<span class="offline">Hors ligne</span>`}
+    ${syncBadge()}
     <button class="code-chip" data-action="share" aria-label="Partager le compteur">${esc(S.code)}${I.share}</button>
   </header>`;
+}
+
+function syncBadge() {
+  const n = OUTBOX.filter((x) => x.code === S.code).length;
+  if (!S.online) return `<span class="offline">Hors ligne${n ? ` · ${n} à envoyer` : ""}</span>`;
+  if (n) return `<span class="offline pending">Envoi…</span>`;
+  return "";
 }
 
 function tabbar() {
   const t = (v, icon, label) =>
     `<button class="tab ${S.view === v ? "on" : ""}" data-action="tab" data-view="${v}">${icon}<span>${label}</span></button>`;
-  return `<nav class="tabbar">${t("board", I.board, "Tableau")}${t("history", I.history, "Historique")}${t("settings", I.settings, "Joueurs")}</nav>`;
+  return `<nav class="tabbar">${t("board", I.board, "Tableau")}${t("stats", I.stats, "Stats")}${t("history", I.history, "Historique")}${t("settings", I.settings, "Joueurs")}</nav>`;
 }
 
 function chips(c, scores, winners = []) {
@@ -791,7 +933,9 @@ function boardView(c) {
       </div>
       <div class="sec">
         <div class="sec-h">${tonight ? "Ce soir" : "Dernière soirée"} · ${pl(night.rounds.length, "manche", "manches")}</div>
-        <div class="box">${chips(c, night.sums, night.winners)}</div>
+        <div class="box">${chips(c, night.sums, night.winners)}
+          <button class="btn ghost full end-night" data-action="end-night" data-key="${night.key}">Fin de soirée</button>
+        </div>
       </div>
       <div class="sec">
         <div class="sec-h">Séries</div>
@@ -902,12 +1046,218 @@ function settingsView(c) {
     ${install}
 
     <div class="sec">
-      <div class="sec-h">Barème</div>
-      <div class="box bareme">${CARDS.map((k) => `<span><b>${k.label}</b> ${k.v}</span>`).join("")}</div>
+      <div class="sec-h">Règles du jeu</div>
+      <div class="box rules ${S.rulesOpen ? "open" : ""}">
+        <button class="rules-head" data-action="toggle-rules"><span>${S.rulesOpen ? "Masquer les règles" : "Voir les règles"}</span><span class="chev">${I.chev}</span></button>
+        ${S.rulesOpen ? rulesHTML() : ""}
+      </div>
     </div>
 
     <div class="sec">
       <button class="btn danger full" data-action="leave">Quitter ce compteur sur ce téléphone</button>
+    </div>`;
+}
+
+function rulesHTML() {
+  return `<div class="rules-body">
+    <h3>Mise en place</h3>
+    <ul>
+      <li>2 jeux de 52 cartes + les jokers.</li>
+      <li>14 cartes chacun. Le donneur en reçoit 15 et commence en jetant une carte.</li>
+    </ul>
+    <h3>À chaque tour</h3>
+    <ul>
+      <li>Prends la carte jetée par l'autre <b>ou</b> pioche, dès le premier tour.</li>
+      <li>Pose si tu peux, puis jette une carte.</li>
+    </ul>
+    <h3>Combinaisons</h3>
+    <ul>
+      <li><b>Suite</b> : au moins 3 cartes qui se suivent, de la même couleur (♥ ♦ ♣ ♠).</li>
+      <li><b>Brelan / carré</b> : 3 ou 4 cartes de même valeur.</li>
+      <li>L'<b>As</b> se place avant le 2 (A-2-3) ou après le Roi (D-R-A).</li>
+    </ul>
+    <h3>Première pose</h3>
+    <ul>
+      <li>Au moins <b>51 points</b> <b>et</b> une <b>tierce franche</b> (suite de 3 sans joker).</li>
+    </ul>
+    <h3>Joker</h3>
+    <ul>
+      <li>Remplace n'importe quelle carte.</li>
+      <li>On peut le récupérer en posant la vraie carte qu'il remplace.</li>
+    </ul>
+    <h3>Finir</h3>
+    <ul>
+      <li>Il faut <b>jeter une dernière carte</b> pour finir : on ne finit pas en posant tout.</li>
+      <li>Les autres comptent les cartes qui leur restent en main.</li>
+    </ul>
+    <h3>Fins spéciales</h3>
+    <ul>
+      <li><b>Rami sec</b> : tout posé d'un coup. Les autres prennent 200.</li>
+      <li><b>Rami</b> : posé en plusieurs fois, et l'autre n'a rien posé. Il prend 100.</li>
+      <li><b>Rami molle</b> : les points restants des autres sont doublés.</li>
+    </ul>
+    <h3>Décompte</h3>
+    <div class="bareme">${CARDS.map((k) => `<span><b>${k.label}</b> ${k.v}</span>`).join("")}</div>
+    <p class="hint">Le plus petit total mène. Le compteur ne s'arrête jamais.</p>
+  </div>`;
+}
+
+// ---------------------------------------------------------------------------
+// Fin de soirée : récap + confettis
+// ---------------------------------------------------------------------------
+function confetti() {
+  const box = document.createElement("div");
+  box.className = "confetti";
+  const colors = ["#C8412F", "#D9A441", "#1E5A45", "#2F5DA8", "#FFFDF8", "#7A4FA0"];
+  let html = "";
+  for (let i = 0; i < 110; i++) {
+    const w = 6 + Math.random() * 6;
+    html += `<i style="left:${Math.random() * 100}%;width:${w}px;height:${w * (1.4 + Math.random())}px;background:${colors[i % colors.length]};animation-delay:${Math.random() * 0.8}s;animation-duration:${2.4 + Math.random() * 1.8}s;--x:${(Math.random() - 0.5) * 160}px;--r:${(Math.random() - 0.5) * 1440}deg"></i>`;
+  }
+  box.innerHTML = html;
+  document.body.appendChild(box);
+  setTimeout(() => box.remove(), 5000);
+}
+
+function recapView(c) {
+  const n = c.nights.find((x) => x.key === S.recap.key);
+  if (!n) return "";
+  const name = (pid) => esc(c.byId[pid]?.name || "?");
+  const date = nightDate(n.ts).toLocaleDateString("fr-FR", { weekday: "long", day: "numeric", month: "long" });
+  const wins = {};
+  let big = null, sp = 0;
+  n.rounds.forEach((r) => {
+    r.winners.forEach((pid) => (wins[pid] = (wins[pid] || 0) + 1));
+    Object.entries(r.scores).forEach(([pid, v]) => { if (c.byId[pid] && (!big || v > big.v)) big = { pid, v, n: r.n }; });
+    if (r.kind) sp++;
+  });
+  const ranked = Object.keys(n.sums).sort((a, b) => n.sums[a] - n.sums[b]);
+  const rows = ranked.map((pid) => `<div class="recap-row ${n.winners.includes(pid) ? "win" : ""}" style="--pc:${c.byId[pid]?.color}">
+      <span class="dot-s"></span><span class="pn">${name(pid)}</span>
+      <span class="rw">${pl(wins[pid] || 0, "manche", "manches")}</span>
+      <b>${fmt(n.sums[pid])}</b>
+    </div>`).join("");
+  return `<div class="taunt recap ${S.recap.fresh ? "enter" : ""}">
+    <div class="taunt-card">
+      <div class="recap-date">${date}</div>
+      <div class="recap-crown">${I.crown}</div>
+      <div class="recap-win">${n.winners.map(name).join(" & ")}</div>
+      <div class="recap-sub">${n.winners.length > 1 ? "gagnent" : "gagne"} la soirée</div>
+      <div class="recap-list">${rows}</div>
+      <div class="recap-facts">
+        <span>${pl(n.rounds.length, "manche", "manches")}</span>
+        ${big ? `<span>Plus grosse prise : ${name(big.pid)}, ${fmt(big.v)} (manche ${big.n})</span>` : ""}
+        ${sp ? `<span>${pl(sp, "fin spéciale", "fins spéciales")}</span>` : ""}
+      </div>
+      <button class="btn primary full" data-action="close-recap">Bonne nuit</button>
+    </div>
+  </div>`;
+}
+
+// ---------------------------------------------------------------------------
+// Stats : courbes et manches par mois
+// ---------------------------------------------------------------------------
+function lineChart(series, { zero = false, labels = ["", ""], bands = null } = {}) {
+  const W = 340, H = 170, L = 38, R = 8, T = 10, B = 22;
+  const len = Math.max(...series.map((s) => s.pts.length));
+  if (len < 2) return `<p class="hint center">Il faut au moins une manche.</p>`;
+  let lo = Math.min(...series.flatMap((s) => s.pts)), hi = Math.max(...series.flatMap((s) => s.pts));
+  if (zero) { lo = Math.min(lo, 0); hi = Math.max(hi, 0); }
+  if (hi === lo) { hi += 10; lo -= 10; }
+  const pad = (hi - lo) * 0.08; hi += pad; lo -= zero && lo === 0 ? 0 : pad;
+  const x = (i) => L + (i / (len - 1)) * (W - L - R);
+  const y = (v) => T + (1 - (v - lo) / (hi - lo)) * (H - T - B);
+  const step = niceStep((hi - lo) / 4);
+  let grid = "";
+  for (let v = Math.ceil(lo / step) * step; v <= hi; v += step) {
+    grid += `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" class="${v === 0 && zero ? "g0" : "g"}"/><text x="${L - 6}" y="${y(v) + 3.5}" class="yl">${fmt(Math.round(v))}</text>`;
+  }
+  const path = (pts) => pts.map((v, i) => `${i ? "L" : "M"}${x(i).toFixed(1)},${y(v).toFixed(1)}`).join("");
+  let areas = "";
+  if (bands) {
+    // Zone colorée au-dessus / au-dessous de zéro selon qui mène
+    const pts = series[0].pts;
+    const area = `${path(pts)}L${x(pts.length - 1)},${y(0)}L${x(0)},${y(0)}Z`;
+    areas = `<defs><clipPath id="cu"><rect x="0" y="0" width="${W}" height="${y(0)}"/></clipPath><clipPath id="cd"><rect x="0" y="${y(0)}" width="${W}" height="${H}"/></clipPath></defs>
+      <path d="${area}" fill="${bands.up}" opacity=".22" clip-path="url(#cu)"/>
+      <path d="${area}" fill="${bands.down}" opacity=".22" clip-path="url(#cd)"/>
+      <text x="${L + 6}" y="${T + 12}" class="bl" fill="${bands.up}">${esc(bands.upLabel)}</text>
+      <text x="${L + 6}" y="${H - B - 6}" class="bl" fill="${bands.down}">${esc(bands.downLabel)}</text>`;
+  }
+  const lines = series.map((s) => `<path d="${path(s.pts)}" fill="none" stroke="${s.color}" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round"/>
+    <circle cx="${x(s.pts.length - 1)}" cy="${y(s.pts[s.pts.length - 1])}" r="3.6" fill="${s.color}"/>`).join("");
+  return `<svg class="chart" viewBox="0 0 ${W} ${H}">${grid}${areas}${lines}
+    <text x="${L}" y="${H - 6}" class="xl">${esc(labels[0])}</text><text x="${W - R}" y="${H - 6}" class="xl end">${esc(labels[1])}</text></svg>`;
+}
+function niceStep(raw) {
+  const p = Math.pow(10, Math.floor(Math.log10(raw || 1)));
+  const m = raw / p;
+  return (m <= 1 ? 1 : m <= 2 ? 2 : m <= 5 ? 5 : 10) * p;
+}
+
+function statsView(c) {
+  if (!c.rounds.length) return `<div class="empty-state">Les stats apparaîtront dès la première manche.</div>`;
+  const ps = c.active;
+  // Totaux après chaque manche (le point 0 = points de départ)
+  const series = ps.map((p) => {
+    const pts = [c.startTotals[p.id]];
+    c.rounds.forEach((r) => pts.push(r.totals[p.id] ?? pts[pts.length - 1]));
+    return { color: p.color, pts, id: p.id };
+  });
+  const labels = ["Départ", `Manche ${c.rounds.length}`];
+  const legend = `<div class="legend">${ps.map((p) => `<span style="--pc:${p.color}"><i class="dot-s"></i>${esc(p.name)}</span>`).join("")}</div>`;
+
+  let gapBlock;
+  if (ps.length === 2) {
+    const [a, b] = series;
+    const diff = a.pts.map((v, i) => v - b.pts[i]); // > 0 : b mène
+    const [pa, pb] = ps;
+    const cur = diff[diff.length - 1];
+    const head = cur === 0 ? "À égalité" : `${esc((cur > 0 ? pb : pa).name)} mène de ${fmt(Math.abs(cur))}`;
+    const maxB = Math.max(0, ...diff), maxA = Math.max(0, ...diff.map((v) => -v));
+    gapBlock = `<div class="chart-head"><b>${head}</b></div>
+      ${lineChart([{ color: "#1D2621", pts: diff }], { zero: true, labels, bands: { up: pb.color, down: pa.color, upLabel: `${pb.name} devant`, downLabel: `${pa.name} devant` } })}
+      <p class="hint">Plus grosse avance : ${esc(pb.name)} ${fmt(maxB)} · ${esc(pa.name)} ${fmt(maxA)}</p>`;
+  } else {
+    const gaps = series.map((s) => ({ color: s.color, pts: s.pts.map((v, i) => v - Math.min(...series.map((o) => o.pts[i]))) }));
+    gapBlock = `${lineChart(gaps, { labels })}${legend}<p class="hint">Retard de chacun sur le premier. À 0, on est en tête.</p>`;
+  }
+
+  // Manches par mois (12 derniers mois)
+  const now = new Date();
+  const months = [];
+  for (let k = 11; k >= 0; k--) {
+    const d = new Date(now.getFullYear(), now.getMonth() - k, 1);
+    months.push({ y: d.getFullYear(), m: d.getMonth(), n: 0, label: d.toLocaleDateString("fr-FR", { month: "narrow" }) });
+  }
+  c.rounds.forEach((r) => {
+    const d = nightDate(r.ts);
+    const mo = months.find((x) => x.y === d.getFullYear() && x.m === d.getMonth());
+    if (mo) mo.n++;
+  });
+  const first = months.findIndex((x) => x.n);
+  const shown = months.slice(Math.max(0, Math.min(first, 6)));
+  const maxN = Math.max(1, ...shown.map((x) => x.n));
+  const bars = `<div class="bars">${shown.map((x) => `<div class="bar"><span class="bv">${x.n || ""}</span><i style="height:${(x.n / maxN) * 100}%"></i><span class="bm">${x.label}</span></div>`).join("")}</div>`;
+  const thisMonth = months[months.length - 1].n;
+
+  return `
+    <div class="sec first">
+      <div class="sec-h">Écart</div>
+      <div class="box">${gapBlock}</div>
+    </div>
+    <div class="sec">
+      <div class="sec-h">Total cumulé</div>
+      <div class="box">${lineChart(series, { labels })}${legend}</div>
+    </div>
+    <div class="sec">
+      <div class="sec-h">Manches jouées</div>
+      <div class="stats">
+        <div class="stat"><b>${fmt(c.rounds.length)}</b><span>au total</span></div>
+        <div class="stat"><b>${fmt(thisMonth)}</b><span>ce mois-ci</span></div>
+        <div class="stat"><b>${(c.rounds.length / Math.max(1, c.nights.length)).toFixed(1).replace(".", ",")}</b><span>par soirée</span></div>
+      </div>
+      <div class="box" style="margin-top:8px">${bars}</div>
     </div>`;
 }
 
