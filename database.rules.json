@@ -31,7 +31,9 @@
             "scores": {
               "$pid": { ".validate": "newData.isNumber() && newData.val() > -1000 && newData.val() < 10000" }
             },
+            "rami": { ".validate": "newData.isString()" },
             "sec": { ".validate": "newData.isString()" },
+            "mol": { ".validate": "newData.isString()" },
             "np": { "$pid": { ".validate": "newData.isBoolean()" } }
           }
         }
