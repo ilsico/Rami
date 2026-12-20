@@ -233,7 +233,9 @@ function compute(g) {
     // Rami sec : les autres prennent 200. Rami molle : leurs points sont doublés.
     // (Anciennes manches : « sec » sans « np » correspond à un rami molle.)
     // Rami : les autres (qui n'ont rien posé) prennent 100.
-    r.kind = r.rami ? "rami" : r.mol ? "mol" : r.sec ? (r.np ? "sec" : "mol") : null;
+    // Rami sec reconnaissable aussi aux 200 points d'office de tous les autres
+    const all200 = r.sec && vals.every(([pid, v]) => pid === r.sec || v === 200);
+    r.kind = r.rami ? "rami" : r.mol ? "mol" : r.sec ? (r.np || all200 ? "sec" : "mol") : null;
     r.special = r.rami || r.mol || r.sec || null;
     if (r.kind && byId[r.special]) ({ rami: ramis, sec: secs, mol: mols })[r.kind][r.special]++;
     // Séries de manches gagnées d'affilée
@@ -599,6 +601,8 @@ function saveRound() {
     // Heure du téléphone : la manche garde sa vraie heure même si elle part plus tard (hors ligne)
     const round = { ts: Date.now(), scores, by: S.uid || "hors-ligne" };
     if (sh.sp) round[sh.sp.type] = sh.sp.pid;
+    // « np » marque un vrai rami sec (sans lui, les anciennes manches « sec » étaient des molles)
+    if (sh.sp?.type === "sec") round.np = Object.fromEntries(sh.order.filter((pid) => pid !== sh.sp.pid).map((pid) => [pid, true]));
     write({ [`rounds/${newId()}`]: round });
   }
   const edited = !!sh.roundId;
