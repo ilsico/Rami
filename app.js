@@ -308,23 +308,77 @@ const TAUNTS = {
     "{w} : {n} victoires d'affilée. {l} : {n} bonnes raisons de changer de jeu.",
     "{n} d'affilée. Il faudrait peut-être prévenir {l} que la partie a commencé.",
   ],
+  win: [
+    "{w} gagne la manche. {l}, tu comptes tes points ou tu les collectionnes ?",
+    "Manche pour {w}. {l} prend {n}, c'est cadeau.",
+    "{w} termine. {l} reste avec {n} points dans les mains et l'air surpris.",
+    "Encore une pour {w}. {l}, la défausse c'est pas une décoration.",
+    "{w} pose, jette, gagne. {l} regarde. {n} points.",
+    "{l} prend {n}. {w} prend la confiance.",
+    "Manche pliée par {w}. {l}, c'était presque bien. Presque.",
+    "{w} sort. {l} cherche encore sa tierce franche.",
+    "{n} points pour {l}. {w} remercie pour la générosité.",
+    "{w} gagne, {l} paie. L'ordre naturel des choses.",
+  ],
+  big: [
+    "{n} points pour {l}. Tu gardais toute la pioche en main ?",
+    "Aïe. {l} prend {n} points d'un coup. {w} n'a même pas eu besoin de forcer.",
+    "{l} encaisse {n}. On aurait dû poser un peu, non ?",
+    "{n} points ! {l} jouait au rami ou au Monopoly ?",
+    "Gros carton : {l} prend {n}. {w} applaudit.",
+    "{l} finit avec {n} points en main. Les jokers, c'est pas pour décorer.",
+    "{n} points pour {l}. Ça, c'est une manche qui se raconte.",
+    "{w} sort et {l} prend {n}. Fallait poser, fallait poser, fallait poser.",
+    "{l} : {n} points. Même en le faisant exprès c'était dur.",
+    "Facture salée pour {l} : {n} points. {w} offre le dessert ?",
+  ],
+  close: [
+    "{w} gagne de justesse. {l} prend seulement {n}, mais ça compte quand même.",
+    "Serré ! {l} n'avait plus que {n} points. Plus que.",
+    "{l} était à une carte de gagner. {w} s'en fiche, {w} a gagné.",
+    "{n} petits points pour {l}. Si près, et pourtant si loin.",
+    "{w} sort juste avant {l}. Le rami, c'est une question de timing.",
+    "Photo finish : {w} devant, {l} avec {n} points. Ça rage.",
+    "{l} avait presque tout posé. Presque, c'est le mot préféré de {w}.",
+    "{n} points pour {l}. Une manche perdue d'un cheveu, ça fait le plus mal.",
+    "{w} coiffe {l} au poteau. {n} points, frustration maximale.",
+    "{l} à {n} points de rien. {w} : merci, au revoir.",
+  ],
   rami: [
     "Rami de {w}. {l} n'a rien posé : 100 points, merci pour la participation.",
     "{w} fait rami pendant que {l} admire ses cartes. 100 points.",
     "{l} n'a rien posé. {w} ramasse, {l} prend 100.",
     "100 points pour {l}. Poser, c'est pas interdit, tu sais.",
+    "{l} gardait tout pour la fin. La fin est arrivée : 100 points.",
+    "{w} pose en plusieurs fois, {l} pas une seule. 100 points, bien mérités.",
+    "Rami ! {l} n'a rien sorti de la manche. Les cartes, ça se pose.",
+    "{l} prend 100 d'office. La timidité, ça coûte cher au rami.",
+    "{w} finit, {l} n'a même pas commencé. 100 points.",
+    "100 points pour {l}. Il fallait poser avant de rêver.",
   ],
   sec: [
     "{w} pose tout d'un coup. 200 points dans la vue pour {l}.",
     "Rami sec de {w}. {l} prend 200 points et une leçon gratuite.",
     "{w} sort sec. {l} encaisse 200 points. Ça fait mal.",
     "200 points pour {l}. Rien vu venir, hein ?",
+    "Rami sec ! {w} étale tout, {l} étale sa tristesse. 200 points.",
+    "{w} pose 14 cartes d'un coup. {l} n'a rien vu, {l} prend 200.",
+    "Sec, net, sans bavure : {w} sort, {l} prend 200.",
+    "{l} attendait le bon moment. {w} ne l'a pas attendu. 200 points.",
+    "200 points d'office pour {l}. {w} ne s'excusera pas.",
+    "{w} sort sec. {l}, c'est le moment de faire semblant d'être fair-play.",
   ],
   mol: [
     "Rami molle de {w} ! Les points de {l} sont doublés. Ça pique.",
     "{w} sort en rami molle. {l} paie le double, tarif spécial.",
     "Rami molle et sans pitié : {w} double l'addition de {l}.",
     "{w} fait un rami molle. {l} prend le double, merci au revoir.",
+    "{l} avait commencé à poser. Dommage, {w} a tout sorti d'un coup. Double peine.",
+    "Rami molle : {l} pensait avancer, {w} double la note.",
+    "{w} sort tout d'un coup. Les cartes de {l} comptent double, c'est la vie.",
+    "{l} posait tranquillement. {w}, lui, posait tout. Points doublés.",
+    "Double ration de points pour {l}. Rami molle de {w}, servi chaud.",
+    "{w} ne laisse rien. {l} paie le double de ce qui lui reste.",
   ],
   rem: [
     "Remontada ! {w} avait {n} points de retard et passe devant {l}. Ça sent le roussi.",
@@ -374,6 +428,20 @@ function eventsFor(c, r) {
     const m = r.remontada;
     add("Remontada", TAUNTS.rem, "r", { w: names([m.pid]), l: names([m.over]), n: fmt(m.n) });
   }
+  let base = null;
+  if (!r.kind && r.winners.length === 1) {
+    const w = r.winners[0];
+    const losers = players.filter((pid) => pid !== w);
+    const pts = losers.map((pid) => Number(r.scores[pid]) || 0);
+    if (pts.length) {
+      const max = Math.max(...pts), min = Math.min(...pts);
+      const big = max >= 80, close = !big && min <= 10;
+      const who = big ? losers[pts.indexOf(max)] : close ? losers[pts.indexOf(min)] : null;
+      const list = big ? TAUNTS.big : close ? TAUNTS.close : TAUNTS.win;
+      const title = big ? "Grosse manche" : close ? "De justesse" : "Fin de manche";
+      base = { title, text: fill(pick(list, r.id + "m"), { w: names([w]), l: names(who ? [who] : losers), n: fmt(who ? (big ? max : min) : pts.reduce((a, b) => a + b, 0)) }) });
+    }
+  }
   r.cursed.forEach((x) => add("Malédiction", TAUNTS.cur, x.pid, { l: names([x.pid]), n: x.n }));
   if (!streakSaid && r.winners.length === 1) {
     const w = r.winners[0];
@@ -389,6 +457,7 @@ function eventsFor(c, r) {
     add("Fin de série", TAUNTS.broken, "b", { w: names([b.pid]), b: names(r.winners), n: b.n });
   }
   r.miles.forEach((x) => add("Palier", TAUNTS.pal, x.pid, { l: names([x.pid]), n: fmt(x.n) }));
+  if (base) out.push(base);
   return out;
 }
 
