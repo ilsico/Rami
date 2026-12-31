@@ -439,7 +439,7 @@ function eventsFor(c, r) {
       const who = big ? losers[pts.indexOf(max)] : close ? losers[pts.indexOf(min)] : null;
       const list = big ? TAUNTS.big : close ? TAUNTS.close : TAUNTS.win;
       const title = big ? "Grosse manche" : close ? "De justesse" : "Fin de manche";
-      base = { title, text: fill(pick(list, r.id + "m"), { w: names([w]), l: names(who ? [who] : losers), n: fmt(who ? (big ? max : min) : pts.reduce((a, b) => a + b, 0)) }) });
+      base = { title, text: fill(pick(list, r.id + "m"), { w: names([w]), l: names(who ? [who] : losers), n: fmt(who ? (big ? max : min) : pts.reduce((a, b) => a + b, 0)) }) };
     }
   }
   r.cursed.forEach((x) => add("Malédiction", TAUNTS.cur, x.pid, { l: names([x.pid]), n: x.n }));
