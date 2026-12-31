@@ -1,12 +1,12 @@
 // Service worker : l'appli s'ouvre même sans réseau (les scores se synchronisent au retour du réseau)
-const CACHE = "rami-v16";
+const CACHE = "rami-v17";
 const SHELL = [
   "./", "./index.html", "./style.css", "./app.js", "./manifest.webmanifest",
   "./icons/icon-192.png", "./icons/icon-512.png", "./icons/apple-touch-icon.png",
 ];
 
 self.addEventListener("install", (e) => {
-  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)));
+  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL.map((u) => new Request(u, { cache: "reload" })))));
   self.skipWaiting();
 });
 
@@ -37,7 +37,7 @@ self.addEventListener("fetch", (e) => {
   } else if (isShell) {
     // Fichiers de l'appli : réseau d'abord (mises à jour), cache si hors ligne
     e.respondWith(
-      fetch(req).then((res) => {
+      fetch(req, { cache: "no-cache" }).then((res) => {
         if (res.ok) { const copy = res.clone(); caches.open(CACHE).then((c) => c.put(req, copy)); }
         return res;
       }).catch(() => caches.match(req, { ignoreSearch: true }).then((hit) => hit || caches.match("./index.html"))),
